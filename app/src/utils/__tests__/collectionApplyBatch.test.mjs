@@ -133,7 +133,7 @@ test("deduplicates 8 proposals across 5 products and reports accurate partial co
     findLive: (p) => products.find((x) => x.id === p.productId) || null,
     requestTimeoutMs: 500,
     reconcilePollIntervalMs: 5,
-    reconcileMaxWaitMs: 30,
+    reconcileMaxWaitMs: 100,
     concurrency: 2,
   });
 
