@@ -89,6 +89,9 @@ export async function saveAiCostSettings(payload) {
 
 export async function getBillingTransparency({
   range = "this_period",
+  startDate,
+  endDate,
+  tzOffsetMinutes = typeof Date !== "undefined" ? new Date().getTimezoneOffset() : undefined,
   feature,
   search,
   page = 1,
@@ -96,7 +99,16 @@ export async function getBillingTransparency({
 } = {}) {
   return apiClient("/billing/transparency", {
     method: "GET",
-    params: { range, feature, search, page, limit },
+    params: {
+      range,
+      start_date: startDate,
+      end_date: endDate,
+      tz_offset_minutes: tzOffsetMinutes,
+      feature,
+      search,
+      page,
+      limit,
+    },
   });
 }
 

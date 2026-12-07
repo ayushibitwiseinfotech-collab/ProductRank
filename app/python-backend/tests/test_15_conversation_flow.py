@@ -1,8 +1,10 @@
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from app.integrations import merchant_context
 from app.integrations.auth import authenticate_application
 from app.integrations.merchant_context import StoreContext
 from app.main import app
@@ -12,8 +14,9 @@ from app.schemas.agent import AgentMessageRequest
 
 client = TestClient(app)
 
+
 @pytest.fixture(autouse=True)
-def authenticated_test_application():
+def authenticated_test_application(monkeypatch):
     app.dependency_overrides[authenticate_application] = lambda: {
         "application_id": "conversation-test-app",
         "name": "Conversation Test Application",
@@ -27,6 +30,22 @@ def authenticated_test_application():
             "tasks:confirm",
         ],
     }
+
+    monkeypatch.setattr(
+        merchant_context,
+        "resolve_store_context",
+        lambda **kwargs: StoreContext(
+            application_id="conversation-test-app",
+            shop_domain="ayusplash.myshopify.com",
+            shopify_client=SimpleNamespace(),
+            connection={
+                "shop_domain": "ayusplash.myshopify.com",
+                "status": "active",
+            },
+            store_profile={},
+            auth_type="api_key",
+        ),
+    )
 
     yield
 
@@ -83,7 +102,7 @@ def test_greeting_creates_conversation(monkeypatch):
 
     assert data["conversation_id"] == conversation_id
     assert data["status"] == "conversation"
-    assert "Hi" in data["result"]["message"]
+    assert "Hello! I am ProductRank AI" in data["result"]["message"]
 
 
 def test_catalog_product_count_chat_uses_live_catalog_workflow(monkeypatch):
@@ -392,13 +411,13 @@ def test_conversation_history_returns_messages(monkeypatch):
     monkeypatch.setattr(
         agent_chat,
         "get_conversation_messages",
-        lambda received_id, limit=20, application_id=None: expected_messages,
+        lambda conversation_id, limit=20, application_id=None, **kwargs: expected_messages,
     )
 
     monkeypatch.setattr(
         agent_chat,
         "validate_conversation",
-        lambda received_id, application_id=None: True,
+        lambda conversation_id, application_id=None, **kwargs: True,
     )
 
     response = client.get(
@@ -423,8 +442,8 @@ def test_history_limit_is_passed_to_storage(monkeypatch):
 
     calls = {}
 
-    def fake_messages(received_id, limit=20, application_id=None):
-        calls["conversation_id"] = received_id
+    def fake_messages(conversation_id, limit=20, application_id=None, **kwargs):
+        calls["conversation_id"] = conversation_id
         calls["limit"] = limit
         return []
 

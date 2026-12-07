@@ -37,6 +37,16 @@ const ManagementWorkspacePanels = lazy(() =>
     default: m.ManagementWorkspacePanels,
   }))
 );
+const CsvSeoPanel = lazy(() =>
+  import("../catalog/CsvSeoPanel").then((m) => ({
+    default: m.CsvSeoPanel,
+  }))
+);
+const CatalogQualityPanel = lazy(() =>
+  import("../catalog/CatalogQualityPanel").then((m) => ({
+    default: m.CatalogQualityPanel,
+  }))
+);
 
 export function AgentChatWorkspace({ shopDomain = "" }) {
   const chatScrollRef = useRef(null);
@@ -275,6 +285,14 @@ export function AgentChatWorkspace({ shopDomain = "" }) {
                   onViewDetails={handleOpenViewDetails}
                   isActionLoading={isLoading}
                 />
+              </Suspense>
+            ) : activeView === "csv" ? (
+              <Suspense fallback={<Card padding="400"><InlineStack gap="200" blockAlign="center"><Spinner size="small" /><Text variant="bodySm" tone="subdued">Loading CSV SEO Management...</Text></InlineStack></Card>}>
+                <CsvSeoPanel />
+              </Suspense>
+            ) : activeView === "quality" ? (
+              <Suspense fallback={<Card padding="400"><InlineStack gap="200" blockAlign="center"><Spinner size="small" /><Text variant="bodySm" tone="subdued">Loading SKU, Weight & Variant Management...</Text></InlineStack></Card>}>
+                <CatalogQualityPanel />
               </Suspense>
             ) : activeView === "catalog" ? (
               <Suspense fallback={<Card padding="400"><InlineStack gap="200" blockAlign="center"><Spinner size="small" /><Text variant="bodySm" tone="subdued">Loading Catalog Overview...</Text></InlineStack></Card>}>

@@ -47,7 +47,7 @@ class FakeProposalCollection:
         )
 
 
-STORE = "greenroot-vaezy4pd.myshopify.com"
+STORE = "ayusplash.myshopify.com"
 
 PRODUCT_ID = (
     "gid://shopify/Product/15394536095849"
@@ -140,6 +140,15 @@ def setup_workflow(monkeypatch):
         service,
         "shopify_client",
         shopify,
+    )
+    # Isolate executor scope validation from the real MongoDB.
+    monkeypatch.setattr(
+        "app.agent.proposals.executor.get_shopify_connection",
+        lambda application_id, shop_domain: (
+            {"scopes": ["write_products"]}
+            if shop_domain == STORE
+            else None
+        ),
     )
 
     # Prevent the post-update catalog refresh from accessing

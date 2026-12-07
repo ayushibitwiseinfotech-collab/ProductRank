@@ -273,47 +273,6 @@ def sync_verified_subscription(
         if webhook_event_id in processed_hooks:
             return get_billing_summary(shop_domain=shop_domain, application_id=application_id)
 
-
-def refund_credits(
-    *,
-    shop_domain: str | None,
-    application_id: str | None,
-    cost: int,
-    request_id: str,
-) -> dict[str, Any]:
-    """Idempotently refund credits for a failed or cancelled AI operation."""
-    if not isinstance(cost, int) or cost <= 0:
-        raise ValueError("Refund cost must be a positive integer.")
-    clean_req_id = str(request_id or "").strip()
-    if not clean_req_id:
-        raise ValueError("A unique request_id is required for idempotent credit refund.")
-
-    refund_key = f"refund:{clean_req_id}"
-    billing = _ensure_billing_record(shop_domain, application_id)
-    processed = list(billing.get("processed_credit_requests") or [])
-    if refund_key in processed:
-        return get_billing_summary(shop_domain=shop_domain, application_id=application_id)
-
-    plan_id = str(billing.get("plan_id") or "free").lower()
-    allowance = int(BILLING_PLANS.get(plan_id, BILLING_PLANS["free"])["monthly_credits"])
-    current_rem = int(billing.get("credits_remaining") or 0)
-    capped_inc = max(0, min(cost, allowance - current_rem))
-
-    filt = _scope_filter(shop_domain, application_id)
-    store_profile_collection.update_one(
-        {
-            **filt,
-            "billing.processed_credit_requests": {"$ne": refund_key},
-        },
-        {
-            "$inc": {"billing.credits_remaining": capped_inc},
-            "$push": {"billing.processed_credit_requests": refund_key},
-            "$set": {"updated_at": datetime.now(timezone.utc)},
-        },
-    )
-    invalidate_billing_caches(shop_domain=shop_domain, application_id=application_id)
-    return get_billing_summary(shop_domain=shop_domain, application_id=application_id)
-
     plan_id, matched_sub = _match_verified_shopify_plan(active_subscriptions)
     plan = BILLING_PLANS[plan_id]
     now = datetime.now(timezone.utc)
@@ -353,47 +312,6 @@ def refund_credits(
         update_doc["$addToSet"] = {"billing.processed_webhook_ids": str(webhook_event_id)}
 
     store_profile_collection.update_one(filt, update_doc, upsert=True)
-    invalidate_billing_caches(shop_domain=shop_domain, application_id=application_id)
-    return get_billing_summary(shop_domain=shop_domain, application_id=application_id)
-
-
-def refund_credits(
-    *,
-    shop_domain: str | None,
-    application_id: str | None,
-    cost: int,
-    request_id: str,
-) -> dict[str, Any]:
-    """Idempotently refund credits for a failed or cancelled AI operation."""
-    if not isinstance(cost, int) or cost <= 0:
-        raise ValueError("Refund cost must be a positive integer.")
-    clean_req_id = str(request_id or "").strip()
-    if not clean_req_id:
-        raise ValueError("A unique request_id is required for idempotent credit refund.")
-
-    refund_key = f"refund:{clean_req_id}"
-    billing = _ensure_billing_record(shop_domain, application_id)
-    processed = list(billing.get("processed_credit_requests") or [])
-    if refund_key in processed:
-        return get_billing_summary(shop_domain=shop_domain, application_id=application_id)
-
-    plan_id = str(billing.get("plan_id") or "free").lower()
-    allowance = int(BILLING_PLANS.get(plan_id, BILLING_PLANS["free"])["monthly_credits"])
-    current_rem = int(billing.get("credits_remaining") or 0)
-    capped_inc = max(0, min(cost, allowance - current_rem))
-
-    filt = _scope_filter(shop_domain, application_id)
-    store_profile_collection.update_one(
-        {
-            **filt,
-            "billing.processed_credit_requests": {"$ne": refund_key},
-        },
-        {
-            "$inc": {"billing.credits_remaining": capped_inc},
-            "$push": {"billing.processed_credit_requests": refund_key},
-            "$set": {"updated_at": datetime.now(timezone.utc)},
-        },
-    )
     invalidate_billing_caches(shop_domain=shop_domain, application_id=application_id)
     return get_billing_summary(shop_domain=shop_domain, application_id=application_id)
 
@@ -439,71 +357,7 @@ def consume_credits(
             "Insufficient monthly AI credits remaining for this operation."
         )
 
-    return get_billing_summary(shop_domain=shop_domain, application_id=application_id)
-
-
-def refund_credits(
-    *,
-    shop_domain: str | None,
-    application_id: str | None,
-    cost: int,
-    request_id: str,
-) -> dict[str, Any]:
-    """Idempotently refund credits for a failed or cancelled AI operation."""
-    if not isinstance(cost, int) or cost <= 0:
-        raise ValueError("Refund cost must be a positive integer.")
-    clean_req_id = str(request_id or "").strip()
-    if not clean_req_id:
-        raise ValueError("A unique request_id is required for idempotent credit refund.")
-
-    refund_key = f"refund:{clean_req_id}"
-    billing = _ensure_billing_record(shop_domain, application_id)
-    processed = list(billing.get("processed_credit_requests") or [])
-    if refund_key in processed:
-        return get_billing_summary(shop_domain=shop_domain, application_id=application_id)
-
-    plan_id = str(billing.get("plan_id") or "free").lower()
-    allowance = int(BILLING_PLANS.get(plan_id, BILLING_PLANS["free"])["monthly_credits"])
-    current_rem = int(billing.get("credits_remaining") or 0)
-    capped_inc = max(0, min(cost, allowance - current_rem))
-
-    filt = _scope_filter(shop_domain, application_id)
-    store_profile_collection.update_one(
-        {
-            **filt,
-            "billing.processed_credit_requests": {"$ne": refund_key},
-        },
-        {
-            "$inc": {"billing.credits_remaining": capped_inc},
-            "$push": {"billing.processed_credit_requests": refund_key},
-            "$set": {"updated_at": datetime.now(timezone.utc)},
-        },
-    )
     invalidate_billing_caches(shop_domain=shop_domain, application_id=application_id)
-    return get_billing_summary(shop_domain=shop_domain, application_id=application_id)
-
-    filt = _scope_filter(shop_domain, application_id)
-    res = store_profile_collection.update_one(
-        {
-            **filt,
-            "billing.credits_remaining": {"$gte": cost},
-            "billing.processed_credit_requests": {"$ne": clean_req_id},
-        },
-        {
-            "$inc": {"billing.credits_remaining": -cost},
-            "$push": {"billing.processed_credit_requests": clean_req_id},
-            "$set": {"updated_at": datetime.now(timezone.utc)},
-        },
-    )
-
-    if getattr(res, "modified_count", 0) != 1:
-        latest = _ensure_billing_record(shop_domain, application_id)
-        if clean_req_id in (latest.get("processed_credit_requests") or []):
-            return get_billing_summary(shop_domain=shop_domain, application_id=application_id)
-        raise InsufficientCreditsError(
-            "Insufficient monthly AI credits remaining for this operation."
-        )
-
     return get_billing_summary(shop_domain=shop_domain, application_id=application_id)
 
 
@@ -670,6 +524,7 @@ def get_billing_summary(*, shop_domain: str | None, application_id: str | None) 
             plan_id=plan_id,
         ),
         "plans": list(BILLING_PLANS.values()),
+        "last_updated": datetime.now(timezone.utc).isoformat(),
     }
 
 
@@ -689,15 +544,88 @@ def require_available_credits(
     return billing
 
 
+_FAILURE_CATEGORY_META: dict[str, tuple[str, str]] = {
+    "model_not_found": (
+        "Model Not Found / Unavailable (404)",
+        "Update the configured Gemini model in Agent Chat Provider Settings to an active supported model.",
+    ),
+    "quota_exhausted": (
+        "Provider Quota Exceeded (429)",
+        "Wait for provider quota reset, switch models, or configure a Pro BYOK Gemini API key with higher quota.",
+    ),
+    "quota": (
+        "Provider Quota Exceeded (429)",
+        "Wait for provider quota reset, switch models, or configure a Pro BYOK Gemini API key with higher quota.",
+    ),
+    "rate_limited": (
+        "Rate Limit Reached (429)",
+        "Reduce concurrent AI request volume or retry after a brief cooldown.",
+    ),
+    "temporarily_unavailable": (
+        "Provider Timeout / Temporary Outage (503)",
+        "Transient upstream timeout or 503 unavailability. Retry the operation.",
+    ),
+    "timeout": (
+        "Provider Request Timeout",
+        "Upstream AI provider timed out. Retry the request or check provider latency.",
+    ),
+    "auth_error": (
+        "Authentication / API Key Error",
+        "Verify your AI provider API key in Agent Chat Provider Settings.",
+    ),
+    "authentication": (
+        "Authentication / API Key Error",
+        "Verify your AI provider API key in Agent Chat Provider Settings.",
+    ),
+    "invalid_request": (
+        "Invalid Request Payload",
+        "Review product fields or prompt instructions and retry.",
+    ),
+}
+
+
+def _classify_failure_record(record: dict[str, Any]) -> tuple[str, str, str]:
+    raw_cat = str(record.get("error_category") or "").strip().lower()
+    if raw_cat == "quota":
+        raw_cat = "quota_exhausted"
+    raw_msg = str(record.get("error_message") or "").strip()
+    if raw_cat in _FAILURE_CATEGORY_META:
+        label, action = _FAILURE_CATEGORY_META[raw_cat]
+        return raw_cat, label, action
+    lower_msg = raw_msg.lower()
+    if "404" in lower_msg or "not_found" in lower_msg or "not found" in lower_msg:
+        label, action = _FAILURE_CATEGORY_META["model_not_found"]
+        return "model_not_found", label, action
+    if "429" in lower_msg and ("quota" in lower_msg or "resource_exhausted" in lower_msg):
+        label, action = _FAILURE_CATEGORY_META["quota_exhausted"]
+        return "quota_exhausted", label, action
+    if "429" in lower_msg or "rate limit" in lower_msg or "too many requests" in lower_msg:
+        label, action = _FAILURE_CATEGORY_META["rate_limited"]
+        return "rate_limited", label, action
+    if "timed out" in lower_msg or "timeout" in lower_msg or "503" in lower_msg or "unavailable" in lower_msg:
+        label, action = _FAILURE_CATEGORY_META["temporarily_unavailable"]
+        return "temporarily_unavailable", label, action
+    if "401" in lower_msg or "403" in lower_msg or "api key" in lower_msg or "unauthorized" in lower_msg:
+        label, action = _FAILURE_CATEGORY_META["auth_error"]
+        return "auth_error", label, action
+    if raw_cat:
+        return raw_cat, raw_cat.replace("_", " ").title(), "Inspect backend AI request logs for details and retry."
+    return "unknown", "Uncategorized Provider Error", "Inspect backend AI request logs for details and retry."
+
+
 def get_billing_transparency_summary(
     *,
     shop_domain: str | None,
     application_id: str | None,
     range_key: str = "this_period",
+    start_date: str | None = None,
+    end_date: str | None = None,
+    tz_offset_minutes: int | None = None,
     feature: str | None = None,
     search: str | None = None,
     page: int = 1,
     limit: int = 15,
+    include_conversations: bool = False,
 ) -> dict[str, Any]:
     """Return backend-verified credits, token usage, spending breakdown, trends, and history."""
     from app.db.mongodb import ai_usage_collection
@@ -706,15 +634,20 @@ def get_billing_transparency_summary(
 
     norm_shop = normalize_shop_domain(shop_domain) if shop_domain else settings.SHOPIFY_STORE_DOMAIN
     app_id = str(application_id or getattr(settings, "DEFAULT_APPLICATION_ID", "default")).strip()
-    is_default_query = (
-        range_key == "this_period"
-        and not feature
+    is_cacheable_query = (
+        not feature
         and not search
         and int(page or 1) == 1
         and int(limit or 15) == 15
+        and not include_conversations
     )
-    cache_key = ("transparency", app_id, norm_shop)
-    if is_default_query and _billing_cache_enabled():
+    cache_key = (
+        "transparency",
+        app_id,
+        norm_shop,
+        f"{range_key}:{start_date or ''}:{end_date or ''}:{tz_offset_minutes if tz_offset_minutes is not None else ''}",
+    )
+    if is_cacheable_query and _billing_cache_enabled():
         now_mono = time.monotonic()
         with _BILLING_CACHE_LOCK:
             cached = _BILLING_CACHE.get(cache_key)
@@ -741,7 +674,12 @@ def get_billing_transparency_summary(
             except Exception:
                 pass
     else:
-        start_dt, end_dt, _, _ = resolve_date_range(range_key)
+        start_dt, end_dt, _, _ = resolve_date_range(
+            range_key,
+            start_date=start_date,
+            end_date=end_date,
+            tz_offset_minutes=tz_offset_minutes,
+        )
         if start_dt or end_dt:
             ts_filter: dict[str, Any] = {}
             if start_dt:
@@ -751,7 +689,31 @@ def get_billing_transparency_summary(
             query["created_at"] = ts_filter
 
     try:
-        records = list(ai_usage_collection.find(query).sort("created_at", -1).limit(5000))
+        records = list(
+            ai_usage_collection.find(
+                query,
+                {
+                    "_id": 1,
+                    "request_id": 1,
+                    "success": 1,
+                    "prompt_tokens": 1,
+                    "completion_tokens": 1,
+                    "total_tokens": 1,
+                    "usage_available": 1,
+                    "pricing_available": 1,
+                    "total_estimated_cost": 1,
+                    "credential_source": 1,
+                    "credits_consumed": 1,
+                    "feature": 1,
+                    "created_at": 1,
+                    "provider": 1,
+                    "error_category": 1,
+                    "error_message": 1,
+                },
+            )
+            .sort("created_at", -1)
+            .limit(5000)
+        )
     except Exception as exc:
         logger.warning("Could not read AI usage records for billing transparency: %s", type(exc).__name__)
         records = []
@@ -763,6 +725,9 @@ def get_billing_transparency_summary(
     successful_requests = 0
     failed_requests = 0
     usage_unavailable_count = 0
+    successful_without_usage_count = 0
+    failed_without_usage_count = 0
+    failed_credits_charged = 0
 
     platform_ai_cost = 0.0
     byok_ai_cost = 0.0
@@ -776,6 +741,7 @@ def get_billing_transparency_summary(
     pricing_available_any = False
 
     by_feature: dict[str, dict[str, Any]] = {}
+    failure_buckets: dict[str, dict[str, Any]] = {}
     daily_trends: dict[str, dict[str, Any]] = {}
     filtered_history: list[dict[str, Any]] = []
 
@@ -806,6 +772,10 @@ def get_billing_transparency_summary(
             out_val = 0
             tot_val = 0
             usage_unavailable_count += 1
+            if ok:
+                successful_without_usage_count += 1
+            else:
+                failed_without_usage_count += 1
 
         has_pricing = bool(r.get("pricing_available", False)) and r.get("total_estimated_cost") is not None
         est_cost = float(r.get("total_estimated_cost") or 0.0) if has_pricing else 0.0
@@ -824,6 +794,21 @@ def get_billing_transparency_summary(
 
         rec_credits = int(r.get("credits_consumed") or 0)
         total_recorded_credits += rec_credits
+        if not ok:
+            failed_credits_charged += rec_credits
+            cat_key, cat_label, rec_action = _classify_failure_record(r)
+            if cat_key not in failure_buckets:
+                failure_buckets[cat_key] = {
+                    "category": cat_key,
+                    "label": cat_label,
+                    "failed_requests": 0,
+                    "credits_charged": 0,
+                    "recommended_action": rec_action,
+                    "sample_error": str(r.get("error_message") or "")[:180] or None,
+                }
+            failure_buckets[cat_key]["failed_requests"] += 1
+            failure_buckets[cat_key]["credits_charged"] += rec_credits
+
         if cred_src == "merchant":
             byok_credits_consumed += rec_credits
         else:
@@ -834,6 +819,8 @@ def get_billing_transparency_summary(
             by_feature[feat_name] = {
                 "feature": feat_name,
                 "requests": 0,
+                "successful_requests": 0,
+                "failed_requests": 0,
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0,
@@ -844,6 +831,10 @@ def get_billing_transparency_summary(
             }
         f_bucket = by_feature[feat_name]
         f_bucket["requests"] += 1
+        if ok:
+            f_bucket["successful_requests"] += 1
+        else:
+            f_bucket["failed_requests"] += 1
         if has_usage:
             f_bucket["usage_available"] = True
             f_bucket["input_tokens"] += in_val
@@ -943,6 +934,18 @@ def get_billing_transparency_summary(
 
     from app.services.billing_finops import compute_finops_intelligence
 
+    failure_rows = sorted(
+        [
+            {
+                **b,
+                "percentage": round((b["failed_requests"] / failed_requests) * 100.0, 1) if failed_requests > 0 else 0.0,
+            }
+            for b in failure_buckets.values()
+        ],
+        key=lambda x: x["failed_requests"],
+        reverse=True,
+    )
+
     finops_payload = compute_finops_intelligence(
         summary=summary,
         records=records,
@@ -951,27 +954,51 @@ def get_billing_transparency_summary(
         successful_requests=successful_requests,
         failed_requests=failed_requests,
         usage_unavailable_count=usage_unavailable_count,
+        successful_without_usage_count=successful_without_usage_count,
+        failed_without_usage_count=failed_without_usage_count,
+        failed_credits_charged=failed_credits_charged,
     )
 
     result_payload = {
         **summary,
+        "range": range_key,
         "credit_summary": {
             "monthly_allowance": int(credits.get("allowance") or 0),
             "consumed": int(credits.get("consumed") or 0),
             "remaining": int(credits.get("remaining") or 0),
         },
+        "credit_reconciliation": {
+            "ledger_allowance": int(credits.get("allowance") or 0),
+            "ledger_consumed": int(credits.get("consumed") or 0),
+            "ledger_remaining": int(credits.get("remaining") or 0),
+            "recorded_usage_credits": total_recorded_credits,
+            "failed_credits_charged": failed_credits_charged,
+            "successful_without_usage_count": successful_without_usage_count,
+            "failed_without_usage_count": failed_without_usage_count,
+        },
         "provider_breakdown": {
             "platform_managed": {
                 "requests": platform_requests,
                 "credits_consumed": platform_credits_consumed,
+                "pricing_available": pricing_available_any,
                 "estimated_provider_cost": round(platform_ai_cost, 6) if pricing_available_any else None,
             },
             "merchant_byok": {
                 "requests": byok_requests,
                 "credits_consumed": byok_credits_consumed,
                 "provider_cost_billed_by_productrank": 0,
+                "pricing_available": bool(pricing_available_any and byok_requests > 0),
                 "merchant_provider_cost": round(byok_ai_cost, 6) if (pricing_available_any and byok_requests > 0) else None,
             },
+        },
+        "failure_analysis": {
+            "total_requests": total_requests,
+            "successful_requests": successful_requests,
+            "failed_requests": failed_requests,
+            "failure_rate_percent": round((failed_requests / total_requests) * 100.0, 1) if total_requests > 0 else 0.0,
+            "success_rate_percent": round((successful_requests / total_requests) * 100.0, 1) if total_requests > 0 else 0.0,
+            "failed_credits_charged": failed_credits_charged,
+            "categories": failure_rows,
         },
         "finops": finops_payload,
         "token_consumption": {
@@ -982,6 +1009,8 @@ def get_billing_transparency_summary(
             "successful_requests": successful_requests,
             "failed_requests": failed_requests,
             "usage_unavailable_count": usage_unavailable_count,
+            "successful_without_usage_count": successful_without_usage_count,
+            "failed_without_usage_count": failed_without_usage_count,
             "by_feature": feature_rows,
         },
         "spending_breakdown": {
@@ -1005,7 +1034,7 @@ def get_billing_transparency_summary(
                 for t in daily_trends.values()
             ],
             key=lambda x: x["date"],
-        )[-14:],
+        )[-31:],
         "estimated_remaining_operations": est_remaining_ops,
         "usage_history": {
             "items": filtered_history[start_idx : start_idx + safe_limit],
@@ -1015,13 +1044,17 @@ def get_billing_transparency_summary(
             "total_pages": total_pages,
             "available_features": sorted(by_feature.keys()),
         },
-        "conversation_usage": get_conversation_usage_summary(
-            shop_domain=shop_domain,
-            application_id=application_id,
-            records=records,
+        "conversation_usage": (
+            get_conversation_usage_summary(
+                shop_domain=shop_domain,
+                application_id=application_id,
+                records=records,
+            )
+            if include_conversations
+            else None
         ),
     }
-    if is_default_query and _billing_cache_enabled():
+    if is_cacheable_query and _billing_cache_enabled():
         with _BILLING_CACHE_LOCK:
             _BILLING_CACHE[cache_key] = (
                 time.monotonic() + _BILLING_CACHE_TTL_SECONDS,

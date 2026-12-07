@@ -714,6 +714,7 @@ async def approve_description_proposal(
         mutation_user_errors: list[Any] = []
         mutation_graphql_errors: list[Any] = []
         step_errors: dict[str, str] = {}
+        raw_mutation_errors: list[str] = []
 
         if product_field_updates:
             try:
@@ -730,10 +731,18 @@ async def approve_description_proposal(
                 mutation_response = mutation_result.get("response")
                 mutation_user_errors.extend(mutation_result.get("user_errors") or [])
                 mutation_graphql_errors.extend(mutation_result.get("graphql_errors") or [])
-            except asyncio.TimeoutError:
-                step_errors["productUpdate"] = "step timeout: productUpdate"
+            except asyncio.TimeoutError as pu_timeout:
+                raw_msg = str(pu_timeout).strip() or "step timeout: productUpdate"
+                step_errors["productUpdate"] = (
+                    f"productUpdate failed: {raw_msg}"
+                    if str(pu_timeout).strip()
+                    else "step timeout: productUpdate"
+                )
+                raw_mutation_errors.append(raw_msg)
             except Exception as pu_exc:
-                step_errors["productUpdate"] = f"productUpdate failed: {pu_exc}"
+                raw_msg = str(pu_exc).strip() or type(pu_exc).__name__
+                step_errors["productUpdate"] = f"productUpdate failed: {raw_msg}"
+                raw_mutation_errors.append(raw_msg)
 
         if isinstance(media_alt_updates, list) and media_alt_updates:
             try:
@@ -750,10 +759,18 @@ async def approve_description_proposal(
                     mutation_response = alt_result.get("response")
                 mutation_user_errors.extend(alt_result.get("user_errors") or [])
                 mutation_graphql_errors.extend(alt_result.get("graphql_errors") or [])
-            except asyncio.TimeoutError:
-                step_errors["fileUpdate"] = "step timeout: fileUpdate"
+            except asyncio.TimeoutError as fu_timeout:
+                raw_msg = str(fu_timeout).strip() or "step timeout: fileUpdate"
+                step_errors["fileUpdate"] = (
+                    f"fileUpdate failed: {raw_msg}"
+                    if str(fu_timeout).strip()
+                    else "step timeout: fileUpdate"
+                )
+                raw_mutation_errors.append(raw_msg)
             except Exception as fu_exc:
-                step_errors["fileUpdate"] = f"fileUpdate failed: {fu_exc}"
+                raw_msg = str(fu_exc).strip() or type(fu_exc).__name__
+                step_errors["fileUpdate"] = f"fileUpdate failed: {raw_msg}"
+                raw_mutation_errors.append(raw_msg)
 
         if price_updates:
             price_result = await shopify_client.update_product_variant_prices(
@@ -792,6 +809,7 @@ async def approve_description_proposal(
                 mutation_response = quality_result.get("response")
             mutation_user_errors.extend(quality_result.get("user_errors") or [])
             mutation_graphql_errors.extend(quality_result.get("graphql_errors") or [])
+        mutation_error = "; ".join(raw_mutation_errors) if raw_mutation_errors else None
         mutation_saved = await _run_timed_step(
             "mongo_mutation_saved",
             run_blocking(
@@ -808,6 +826,7 @@ async def approve_description_proposal(
                         "mutation_user_errors": mutation_user_errors,
                         "mutation_graphql_errors": mutation_graphql_errors,
                         "mutation_step_errors": step_errors,
+                        "mutation_error": mutation_error,
                         "mutation_completed_at": datetime.now(timezone.utc),
                     }
                 },
@@ -911,10 +930,10 @@ async def approve_description_proposal(
                         "lifecycle_status": "verification_failed",
                         "verification_status": "failed",
                         "verification_error": mismatch_reason,
+                        "mutation_error": mutation_error,
                         "observed_product": saved_product,
                         "verified_at": datetime.now(timezone.utc),
                         "verification_result": "mismatch",
-                        "verification_status": "failed",
                         "mutation_user_errors": mutation_user_errors,
                         "mutation_graphql_errors": mutation_graphql_errors,
                         "field_results": comparisons,
@@ -940,6 +959,7 @@ async def approve_description_proposal(
                 "lifecycle_status": "verification_failed",
                 "verified": False,
                 "detail": mismatch_reason,
+                "mutation_error": mutation_error,
                 "product": saved_product,
                 "field_results": comparisons,
                 "per_field_results": per_field_results,

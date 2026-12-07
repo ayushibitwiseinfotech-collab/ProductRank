@@ -520,7 +520,7 @@ export function ManagementWorkspacePanels({
                                 {(tagResult.tag_details || []).length > 0 && (
                                   <ActionButton
                                     size="slim"
-                                    kind="secondary"
+                                    kind="primary"
                                     disabled={isActionLoading || isSubmittingTagProposal}
                                     onClick={() => {
                                       const allTags = tagResult.tag_details.map((item) => item.tag);

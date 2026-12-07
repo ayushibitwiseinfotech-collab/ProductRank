@@ -33,10 +33,14 @@ def get_billing_status_route(
 @billing_router.get("/transparency")
 def get_billing_transparency_route(
     range_key: str = Query(default="this_period", alias="range"),
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
+    tz_offset_minutes: int | None = Query(default=None),
     feature: str | None = Query(default=None),
     search: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=15, ge=1, le=100),
+    include_conversations: bool = Query(default=False),
     context: StoreContext = Depends(
         require_store_context("tasks:read", allow_legacy_fallback=False)
     ),
@@ -46,10 +50,14 @@ def get_billing_transparency_route(
         shop_domain=context.shop_domain,
         application_id=context.application_id,
         range_key=range_key,
+        start_date=start_date,
+        end_date=end_date,
+        tz_offset_minutes=tz_offset_minutes,
         feature=feature,
         search=search,
         page=page,
         limit=limit,
+        include_conversations=include_conversations,
     )
 
 

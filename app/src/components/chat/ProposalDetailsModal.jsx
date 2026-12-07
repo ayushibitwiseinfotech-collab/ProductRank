@@ -66,6 +66,7 @@ export function ProposalDetailsModal({
   const primaryAction = statusMeta.isPending
     ? {
         content: "Approve",
+        tone: "success",
         onAction: () => handleDecision(true),
         loading: isLoading,
         disabled: isLoading,
@@ -79,6 +80,7 @@ export function ProposalDetailsModal({
     ? [
         {
           content: "Reject",
+          tone: "critical",
           destructive: true,
           onAction: () => handleDecision(false),
           disabled: isLoading,

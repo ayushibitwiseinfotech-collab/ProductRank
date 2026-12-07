@@ -582,6 +582,7 @@ async def generate_product_suggestions(
             wants_seo_desc
             and "description" not in seo_updates
             and not current_values.get("seo_description")
+            and evidence.get("validation_status") != "insufficient_evidence"
         ):
             title_part = str(current_values.get("title") or "").strip()
             ptype_part = str(current_values.get("productType") or "").strip()
@@ -1349,29 +1350,6 @@ async def prepare_description_proposal(
                     new_description = desc_res["proposed_value"]
             except Exception:
                 pass
-        if (
-            wants_seo_desc
-            and "description" not in seo_updates
-            and not current_values.get("seo_description")
-        ):
-            title_part = str(current_values.get("title") or "").strip()
-            ptype_part = str(current_values.get("productType") or "").strip()
-            vendor_part = str(product.get("vendor") or "").strip()
-            tag_parts = [str(t).strip() for t in (current_values.get("tags") or []) if str(t).strip()][:4]
-            detail_bits = [p for p in [ptype_part, vendor_part] if p and p.casefold() not in title_part.casefold()]
-            parts = [title_part] if title_part else []
-            if detail_bits:
-                parts.append(f"({', '.join(detail_bits)})")
-            if tag_parts:
-                parts.append(f"Features: {', '.join(tag_parts)}.")
-            draft_desc = " ".join(parts).strip()
-            if draft_desc:
-                if len(draft_desc) > 155:
-                    draft_desc = draft_desc[:152].rsplit(" ", 1)[0].rstrip(".,;:") + "..."
-                seo_updates["description"] = draft_desc
-                field_reasons["seo_description"] = (
-                    f"Generated SEO meta description ({len(draft_desc)} chars) from verified title, type, vendor, and tags."
-                )
 
         if new_description:
             new_description_html = (
@@ -1461,6 +1439,7 @@ async def prepare_description_proposal(
             wants_seo_desc
             and "description" not in seo_updates
             and not current_values.get("seo_description")
+            and evidence.get("validation_status") != "insufficient_evidence"
         ):
             title_part = str(current_values.get("title") or "").strip()
             ptype_part = str(current_values.get("productType") or "").strip()

@@ -29,12 +29,24 @@ const SIMULATOR_OPTIONS = [
   { label: "Full Catalog Audit (40 credits/audit)", value: "catalog_audit" },
 ];
 
+function formatDateLabel(value) {
+  if (!value) return null;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleDateString("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+}
+
 export default function FinOpsIntelligencePanel({
   finops,
   providerBreakdown,
   creditsRemaining = 0,
   monthlyAllowance = 0,
   plans = [],
+  currentPlanPriceUsd = 0,
 }) {
   const [simOperation, setSimOperation] = useState("optimize_products");
   const [simQuantity, setSimQuantity] = useState("50");
@@ -44,9 +56,15 @@ export default function FinOpsIntelligencePanel({
   const wasteAlerts = finops?.waste_alerts || [];
   const healthMonitor = finops?.health_monitor;
   const planAdvisor = finops?.plan_advisor;
+
+  const parsedQty = Number.parseInt(simQuantity || "0", 10);
+  const qtyInvalid =
+    simQuantity.trim() !== "" &&
+    (!Number.isFinite(parsedQty) || parsedQty < 1 || parsedQty > 10000);
+
   const simResult = useMemo(() => {
     const simDefaults = finops?.simulator_defaults || {};
-    const qty = Math.max(0, Number.parseInt(simQuantity || "0", 10) || 0);
+    const qty = Math.max(0, Number.isFinite(parsedQty) ? parsedQty : 0);
     const config = simDefaults[simOperation] || {
       label: "Operation",
       credits_per_unit: 12,
@@ -68,7 +86,13 @@ export default function FinOpsIntelligencePanel({
       fits,
       capacityPct,
     };
-  }, [simOperation, simQuantity, finops?.simulator_defaults, creditsRemaining, monthlyAllowance]);
+  }, [
+    simOperation,
+    parsedQty,
+    finops?.simulator_defaults,
+    creditsRemaining,
+    monthlyAllowance,
+  ]);
 
   const healthTone =
     !healthMonitor?.status
@@ -92,73 +116,137 @@ export default function FinOpsIntelligencePanel({
     (p) => p.id === planAdvisor?.recommended_plan_id
   );
 
+  const hasEfficiencyScore =
+    efficiency &&
+    !efficiency.insufficient_data &&
+    efficiency.score != null &&
+    Number.isFinite(Number(efficiency.score));
+
+  const platformManaged = providerBreakdown?.platform_managed;
+  const merchantByok = providerBreakdown?.merchant_byok;
+  const platformPricingAvailable = Boolean(
+    platformManaged?.pricing_available &&
+      platformManaged?.estimated_provider_cost != null
+  );
+
+  const exhaustionLabel = formatDateLabel(forecast?.exhaustion_date);
+
   return (
     <BlockStack gap="500">
-      {/* AI Provider Usage Breakdown */}
-      {providerBreakdown && (
-        <Card>
-          <BlockStack gap="300">
-            <InlineStack align="space-between" blockAlign="center">
-              <Text as="h2" variant="headingMd">
+      {/* SECTION 7: AI Provider Usage Breakdown */}
+      <Card>
+        <BlockStack gap="400">
+          <InlineStack align="space-between" blockAlign="center" wrap gap="200">
+            <BlockStack gap="050">
+              <Text as="h2" variant="headingLg">
                 AI Provider Usage Breakdown
               </Text>
-              <Badge tone="info">Unified Credit Ledger</Badge>
-            </InlineStack>
-            <Divider />
+              <Text as="p" variant="bodySm" tone="subdued">
+                Clear separation between platform-managed AI provider expenses, merchant BYOK expenses, Shopify subscription charges (${Number(currentPlanPriceUsd || 0).toFixed(2)} USD/month), and ProductRank AI credits.
+              </Text>
+            </BlockStack>
+            <Badge tone="info">Unified Credit Ledger</Badge>
+          </InlineStack>
+          <Divider />
+          {providerBreakdown ? (
             <InlineGrid columns={{ xs: 1, md: 2 }} gap="400">
-              <Box padding="300" borderWidth="025" borderColor="border" borderRadius="200">
-                <BlockStack gap="150">
-                  <Text as="h3" variant="headingSm">
-                    Platform-Managed Gemini
-                  </Text>
-                  <Text as="p" variant="bodySm">
-                    Requests:{" "}
-                    <Text as="span" fontWeight="semibold">
-                      {Number(providerBreakdown.platform_managed?.requests ?? 0).toLocaleString()}
+              <Box
+                padding="400"
+                borderWidth="025"
+                borderColor="border"
+                borderRadius="200"
+                background="bg-surface-secondary"
+              >
+                <BlockStack gap="200">
+                  <InlineStack align="space-between" blockAlign="center">
+                    <Text as="h3" variant="headingSm">
+                      Platform-Managed Gemini
                     </Text>
-                  </Text>
-                  <Text as="p" variant="bodySm">
-                    Credits Consumed:{" "}
-                    <Text as="span" fontWeight="semibold">
-                      {Number(providerBreakdown.platform_managed?.credits_consumed ?? 0).toLocaleString()}
+                    <Badge tone="info">Platform Key</Badge>
+                  </InlineStack>
+                  <Divider />
+                  <InlineStack align="space-between">
+                    <Text as="span" variant="bodySm" tone="subdued">
+                      Requests
                     </Text>
-                  </Text>
-                  <Text as="p" variant="bodySm" tone="subdued">
-                    Estimated Platform Provider Expense:{" "}
-                    {providerBreakdown.platform_managed?.estimated_provider_cost != null
-                      ? `$${Number(providerBreakdown.platform_managed.estimated_provider_cost).toFixed(4)}`
-                      : "Unavailable"}
-                  </Text>
+                    <Text as="span" variant="bodySm" fontWeight="semibold">
+                      {Number(platformManaged?.requests ?? 0).toLocaleString()}
+                    </Text>
+                  </InlineStack>
+                  <InlineStack align="space-between">
+                    <Text as="span" variant="bodySm" tone="subdued">
+                      Credits Consumed
+                    </Text>
+                    <Text as="span" variant="bodySm" fontWeight="semibold">
+                      {Number(platformManaged?.credits_consumed ?? 0).toLocaleString()}
+                    </Text>
+                  </InlineStack>
+                  <InlineStack align="space-between">
+                    <Text as="span" variant="bodySm" tone="subdued">
+                      Estimated Provider Expense
+                    </Text>
+                    <Text as="span" variant="bodySm" fontWeight="semibold">
+                      {platformPricingAvailable
+                        ? `$${Number(platformManaged.estimated_provider_cost).toFixed(4)} USD`
+                        : "Cost unavailable"}
+                    </Text>
+                  </InlineStack>
                 </BlockStack>
               </Box>
-              <Box padding="300" borderWidth="025" borderColor="border" borderRadius="200">
-                <BlockStack gap="150">
-                  <Text as="h3" variant="headingSm">
-                    Merchant Gemini BYOK
-                  </Text>
-                  <Text as="p" variant="bodySm">
-                    Requests:{" "}
-                    <Text as="span" fontWeight="semibold">
-                      {Number(providerBreakdown.merchant_byok?.requests ?? 0).toLocaleString()}
+
+              <Box
+                padding="400"
+                borderWidth="025"
+                borderColor="border"
+                borderRadius="200"
+                background="bg-surface-secondary"
+              >
+                <BlockStack gap="200">
+                  <InlineStack align="space-between" blockAlign="center">
+                    <Text as="h3" variant="headingSm">
+                      Merchant Gemini BYOK
                     </Text>
-                  </Text>
-                  <Text as="p" variant="bodySm">
-                    Credits Consumed:{" "}
-                    <Text as="span" fontWeight="semibold">
-                      {Number(providerBreakdown.merchant_byok?.credits_consumed ?? 0).toLocaleString()}
+                    <Badge tone="success">Merchant Key</Badge>
+                  </InlineStack>
+                  <Divider />
+                  <InlineStack align="space-between">
+                    <Text as="span" variant="bodySm" tone="subdued">
+                      Requests
                     </Text>
-                  </Text>
-                  <Text as="p" variant="bodySm" tone="subdued">
-                    ProductRank-Billed Provider Expense: $0 (Merchant-owned API key)
-                  </Text>
+                    <Text as="span" variant="bodySm" fontWeight="semibold">
+                      {Number(merchantByok?.requests ?? 0).toLocaleString()}
+                    </Text>
+                  </InlineStack>
+                  <InlineStack align="space-between">
+                    <Text as="span" variant="bodySm" tone="subdued">
+                      Credits Consumed
+                    </Text>
+                    <Text as="span" variant="bodySm" fontWeight="semibold">
+                      {Number(merchantByok?.credits_consumed ?? 0).toLocaleString()}
+                    </Text>
+                  </InlineStack>
+                  <InlineStack align="space-between">
+                    <Text as="span" variant="bodySm" tone="subdued">
+                      ProductRank-Billed Provider Expense
+                    </Text>
+                    <Text as="span" variant="bodySm" fontWeight="semibold">
+                      $0 (Billed directly by provider)
+                    </Text>
+                  </InlineStack>
                 </BlockStack>
               </Box>
             </InlineGrid>
-          </BlockStack>
-        </Card>
-      )}
+          ) : (
+            <Banner tone="info">
+              <Text as="p" variant="bodySm">
+                Provider usage breakdown is unavailable until billing analytics finish loading.
+              </Text>
+            </Banner>
+          )}
+        </BlockStack>
+      </Card>
 
-      {/* Billing Health Monitor & AI Plan Fit Advisor */}
+      {/* SECTION 9: Billing Health Monitor & AI Plan Fit Advisor */}
       <InlineGrid columns={{ xs: 1, md: 2 }} gap="400">
         <Card>
           <BlockStack gap="300">
@@ -172,34 +260,48 @@ export default function FinOpsIntelligencePanel({
               <Badge tone={healthTone}>{healthLabel}</Badge>
             </InlineStack>
             <Divider />
+            {healthMonitor?.status === "action_required" && (
+              <Banner tone="critical" title="Action required on AI request health">
+                <Text as="p" variant="bodySm">
+                  Elevated AI request failure rate detected in this period. Review the Failed AI Requests Analysis below.
+                </Text>
+              </Banner>
+            )}
             {healthMonitor?.checks?.length ? (
-              <BlockStack gap="200">
+              <BlockStack gap="300">
                 {healthMonitor.checks.map((chk) => (
-                  <InlineStack key={chk.id} align="space-between" blockAlign="start" gap="200">
-                    <BlockStack gap="050">
-                      <Text as="p" variant="bodyMd" fontWeight="semibold">
-                        {chk.label}
-                      </Text>
-                      <Text as="p" variant="bodySm" tone="subdued">
-                        {chk.detail}
-                      </Text>
-                    </BlockStack>
-                    <Badge
-                      tone={
-                        chk.status === "action_required"
-                          ? "critical"
+                  <Box
+                    key={chk.id}
+                    padding="300"
+                    background="bg-surface-secondary"
+                    borderRadius="200"
+                  >
+                    <InlineStack align="space-between" blockAlign="start" gap="200">
+                      <BlockStack gap="050">
+                        <Text as="p" variant="bodyMd" fontWeight="semibold">
+                          {chk.label}
+                        </Text>
+                        <Text as="p" variant="bodySm" tone="subdued">
+                          {chk.detail}
+                        </Text>
+                      </BlockStack>
+                      <Badge
+                        tone={
+                          chk.status === "action_required"
+                            ? "critical"
+                            : chk.status === "needs_attention"
+                              ? "warning"
+                              : "success"
+                        }
+                      >
+                        {chk.status === "healthy"
+                          ? "Healthy"
                           : chk.status === "needs_attention"
-                            ? "warning"
-                            : "success"
-                      }
-                    >
-                      {chk.status === "healthy"
-                        ? "Healthy"
-                        : chk.status === "needs_attention"
-                          ? "Attention"
-                          : "Action"}
-                    </Badge>
-                  </InlineStack>
+                            ? "Needs Attention"
+                            : "Critical"}
+                      </Badge>
+                    </InlineStack>
+                  </Box>
                 ))}
               </BlockStack>
             ) : (
@@ -216,7 +318,7 @@ export default function FinOpsIntelligencePanel({
               <InlineStack gap="200" blockAlign="center">
                 <Icon source={CheckCircleIcon} tone="base" />
                 <Text as="h2" variant="headingMd">
-                  AI Plan Fit Advisor
+                  Plan Fit Summary
                 </Text>
               </InlineStack>
               {planAdvisor?.is_current_optimal ? (
@@ -231,17 +333,21 @@ export default function FinOpsIntelligencePanel({
                 <Text as="p" variant="bodyMd">
                   Recommended Plan:{" "}
                   <Text as="span" fontWeight="bold">
-                    {recommendedPlanObj?.name || planAdvisor.recommended_plan_id?.toUpperCase()}
+                    {recommendedPlanObj?.name ||
+                      planAdvisor.recommended_plan_id?.toUpperCase()}
                   </Text>
                 </Text>
                 <Text as="p" variant="bodySm" tone="subdued">
                   {planAdvisor.reason}
                 </Text>
-                <InlineStack gap="400">
+                <InlineStack gap="400" wrap>
                   <Text as="p" variant="bodySm">
                     Estimated Monthly Need:{" "}
                     <Text as="span" fontWeight="semibold">
-                      {Number(planAdvisor.estimated_monthly_credit_need || 0).toLocaleString()} credits
+                      {Number(
+                        planAdvisor.estimated_monthly_credit_need || 0
+                      ).toLocaleString()}{" "}
+                      credits
                     </Text>
                   </Text>
                   <Text as="p" variant="bodySm">
@@ -254,36 +360,65 @@ export default function FinOpsIntelligencePanel({
               </BlockStack>
             ) : (
               <Text as="p" variant="bodySm" tone="subdued">
-                Plan fit recommendation will appear once billing data is loaded.
+                Plan fit summary will appear once billing data is loaded.
               </Text>
             )}
           </BlockStack>
         </Card>
       </InlineGrid>
 
-      {/* ProductRank AI FinOps Intelligence */}
+      {/* SECTION 10, 11, 12: AI Usage & Cost Insights, Efficiency & Forecast */}
       <Card>
         <BlockStack gap="400">
-          <InlineStack align="space-between" blockAlign="center">
+          <InlineStack align="space-between" blockAlign="center" wrap gap="200">
             <InlineStack gap="200" blockAlign="center">
               <Icon source={ChartVerticalFilledIcon} tone="base" />
-              <Text as="h2" variant="headingLg">
-                ProductRank AI FinOps Intelligence
-              </Text>
+              <BlockStack gap="050">
+                <Text as="h2" variant="headingLg">
+                  AI Usage &amp; Cost Insights
+                </Text>
+                <Text as="p" variant="bodySm" tone="subdued">
+                  Understand your AI credit consumption, provider usage and estimated operating costs.
+                </Text>
+              </BlockStack>
             </InlineStack>
             <Badge tone="info">Read-Only Simulator &amp; Forecast</Badge>
           </InlineStack>
+
+          <Box
+            padding="300"
+            background="bg-surface-secondary"
+            borderRadius="200"
+          >
+            <BlockStack gap="100">
+              <Text as="p" variant="bodySm">
+                • <Text as="span" fontWeight="semibold">AI credits</Text> are ProductRank&apos;s internal monthly usage allowance.
+              </Text>
+              <Text as="p" variant="bodySm">
+                • <Text as="span" fontWeight="semibold">Input tokens</Text> represent product data and rules sent to an AI model; <Text as="span" fontWeight="semibold">output tokens</Text> represent generated SEO content or responses.
+              </Text>
+              <Text as="p" variant="bodySm">
+                • <Text as="span" fontWeight="semibold">Platform-managed Gemini</Text> uses ProductRank&apos;s provider configuration; <Text as="span" fontWeight="semibold">BYOK</Text> uses the merchant&apos;s own Gemini API key. <Text as="span" fontWeight="semibold">Shopify subscription charges</Text> are billed separately by Shopify.
+              </Text>
+            </BlockStack>
+          </Box>
+
           <Divider />
 
           <InlineGrid columns={{ xs: 1, md: 2 }} gap="400">
             {/* Credit Consumption Simulator */}
-            <Box padding="300" borderWidth="025" borderColor="border" borderRadius="200">
+            <Box
+              padding="400"
+              borderWidth="025"
+              borderColor="border"
+              borderRadius="200"
+            >
               <BlockStack gap="300">
                 <Text as="h3" variant="headingMd">
                   Credit Consumption Simulator
                 </Text>
                 <Text as="p" variant="bodySm" tone="subdued">
-                  Estimate credit impact before running bulk AI operations. No real AI operation is executed.
+                  Estimate credit impact before running bulk AI operations. This simulator never executes an AI operation or deducts credits.
                 </Text>
                 <Select
                   label="Operation"
@@ -295,27 +430,38 @@ export default function FinOpsIntelligencePanel({
                   label="Quantity"
                   type="number"
                   min={1}
-                  max={5000}
+                  max={10000}
                   value={simQuantity}
                   onChange={setSimQuantity}
+                  error={
+                    qtyInvalid
+                      ? "Enter a valid quantity between 1 and 10,000."
+                      : undefined
+                  }
                   autoComplete="off"
                 />
                 <Divider />
                 <BlockStack gap="150">
                   <InlineStack align="space-between">
-                    <Text as="span" variant="bodySm">Estimated Credits Required</Text>
+                    <Text as="span" variant="bodySm">
+                      Estimated Credits Required
+                    </Text>
                     <Text as="span" variant="bodyMd" fontWeight="bold">
                       {simResult.estimatedCredits.toLocaleString()} credits
                     </Text>
                   </InlineStack>
                   <InlineStack align="space-between">
-                    <Text as="span" variant="bodySm">Available Credits</Text>
+                    <Text as="span" variant="bodySm">
+                      Available Credits
+                    </Text>
                     <Text as="span" variant="bodySm">
                       {creditsRemaining.toLocaleString()} credits
                     </Text>
                   </InlineStack>
                   <InlineStack align="space-between">
-                    <Text as="span" variant="bodySm">Remaining After Operation</Text>
+                    <Text as="span" variant="bodySm">
+                      Remaining After Operation
+                    </Text>
                     <Badge tone={simResult.fits ? "success" : "critical"}>
                       {simResult.fits
                         ? `${simResult.remainingAfter.toLocaleString()} credits left`
@@ -327,68 +473,126 @@ export default function FinOpsIntelligencePanel({
                     tone={simResult.fits ? "primary" : "critical"}
                     size="small"
                   />
+                  {!simResult.fits && (
+                    <Banner tone="warning">
+                      <Text as="p" variant="bodySm">
+                        {`Estimated credits (${simResult.estimatedCredits.toLocaleString()}) exceed your remaining balance (${creditsRemaining.toLocaleString()}). Consider reducing batch size or upgrading your plan.`}
+                      </Text>
+                    </Banner>
+                  )}
                 </BlockStack>
               </BlockStack>
             </Box>
 
-            {/* Efficiency Score & Forecast */}
+            {/* SECTION 11 & 12: Efficiency Score & Forecast */}
             <BlockStack gap="300">
-              <Box padding="300" borderWidth="025" borderColor="border" borderRadius="200">
+              <Box
+                padding="400"
+                borderWidth="025"
+                borderColor="border"
+                borderRadius="200"
+              >
                 <BlockStack gap="200">
                   <InlineStack align="space-between" blockAlign="center">
                     <Text as="h3" variant="headingMd">
-                      AI Credit Efficiency Score
+                      AI Credit Efficiency
                     </Text>
                     <Badge
                       tone={
-                        efficiency?.insufficient_data
+                        !hasEfficiencyScore
                           ? "info"
-                          : (efficiency?.score ?? 0) >= 75
+                          : Number(efficiency.score) >= 75
                             ? "success"
                             : "warning"
                       }
                     >
-                      {efficiency?.insufficient_data
-                        ? "Unavailable"
-                        : `${efficiency?.score}/100 (${efficiency?.grade})`}
+                      {hasEfficiencyScore
+                        ? `${efficiency.score}/100 (${efficiency.grade})`
+                        : "Unavailable"}
                     </Badge>
                   </InlineStack>
                   <Text as="p" variant="bodySm" tone="subdued">
-                    {efficiency?.explanation || "No efficiency data available yet."}
+                    {hasEfficiencyScore
+                      ? efficiency.explanation
+                      : "Not enough usage data to calculate an efficiency score."}
                   </Text>
                 </BlockStack>
               </Box>
 
-              <Box padding="300" borderWidth="025" borderColor="border" borderRadius="200">
+              <Box
+                padding="400"
+                borderWidth="025"
+                borderColor="border"
+                borderRadius="200"
+              >
                 <BlockStack gap="200">
                   <InlineStack align="space-between" blockAlign="center">
                     <Text as="h3" variant="headingMd">
                       AI Credit Forecast
                     </Text>
-                    <Badge tone={forecast?.insufficient_data ? "info" : "attention"}>
-                      {forecast?.insufficient_data ? "Insufficient Data" : forecast?.trend}
+                    <Badge
+                      tone={
+                        !forecast || forecast.insufficient_data
+                          ? "info"
+                          : forecast.trend === "increasing"
+                            ? "warning"
+                            : "success"
+                      }
+                    >
+                      {!forecast || forecast.insufficient_data
+                        ? "Unavailable"
+                        : forecast.trend === "increasing"
+                          ? "Above Allowance Pace"
+                          : "Within Allowance"}
                     </Badge>
                   </InlineStack>
-                  {forecast?.insufficient_data ? (
+                  {!forecast || forecast.insufficient_data ? (
                     <Text as="p" variant="bodySm" tone="subdued">
-                      {forecast.methodology}
+                      {forecast?.methodology ||
+                        "Forecast is unavailable because there is insufficient historical usage data in this billing period."}
                     </Text>
                   ) : (
-                    <BlockStack gap="100">
-                      <Text as="p" variant="bodySm">
-                        Average Daily Usage:{" "}
-                        <Text as="span" fontWeight="semibold">
-                          {forecast?.avg_daily_usage} credits/day
+                    <BlockStack gap="150">
+                      <InlineStack align="space-between">
+                        <Text as="span" variant="bodySm" tone="subdued">
+                          Average Daily Usage
                         </Text>
-                      </Text>
-                      <Text as="p" variant="bodySm">
-                        Predicted End-of-Cycle Usage:{" "}
-                        <Text as="span" fontWeight="semibold">
-                          {Number(forecast?.predicted_end_of_cycle_usage || 0).toLocaleString()} credits
+                        <Text as="span" variant="bodySm" fontWeight="semibold">
+                          {Number(forecast.avg_daily_usage || 0).toLocaleString()} credits/day
                         </Text>
-                      </Text>
-                      <Text as="p" variant="bodySm" tone="subdued">
-                        {forecast?.methodology}
+                      </InlineStack>
+                      <InlineStack align="space-between">
+                        <Text as="span" variant="bodySm" tone="subdued">
+                          Predicted End-of-Cycle Consumption
+                        </Text>
+                        <Text as="span" variant="bodySm" fontWeight="semibold">
+                          {Number(
+                            forecast.predicted_end_of_cycle_usage || 0
+                          ).toLocaleString()}{" "}
+                          credits
+                        </Text>
+                      </InlineStack>
+                      <InlineStack align="space-between">
+                        <Text as="span" variant="bodySm" tone="subdued">
+                          Estimated Remaining Credits
+                        </Text>
+                        <Text as="span" variant="bodySm" fontWeight="semibold">
+                          {Number(
+                            forecast.predicted_remaining_credits ?? creditsRemaining
+                          ).toLocaleString()}{" "}
+                          credits
+                        </Text>
+                      </InlineStack>
+                      {exhaustionLabel && (
+                        <InlineStack align="space-between">
+                          <Text as="span" variant="bodySm" tone="subdued">
+                            Estimated Exhaustion Date
+                          </Text>
+                          <Badge tone="warning">{exhaustionLabel}</Badge>
+                        </InlineStack>
+                      )}
+                      <Text as="p" variant="bodyXs" tone="subdued">
+                        {forecast.methodology}
                       </Text>
                     </BlockStack>
                   )}
@@ -397,13 +601,12 @@ export default function FinOpsIntelligencePanel({
             </BlockStack>
           </InlineGrid>
 
-          {/* Credit Waste Detector */}
           {wasteAlerts.length > 0 && (
             <BlockStack gap="200">
               <InlineStack gap="200" blockAlign="center">
                 <Icon source={AlertCircleIcon} tone="warning" />
                 <Text as="h3" variant="headingMd">
-                  Credit Waste Detector
+                  Usage Alerts
                 </Text>
               </InlineStack>
               {wasteAlerts.map((alert) => (
@@ -413,9 +616,11 @@ export default function FinOpsIntelligencePanel({
                   title={alert.title}
                 >
                   <BlockStack gap="100">
-                    <Text as="p" variant="bodySm">{alert.description}</Text>
+                    <Text as="p" variant="bodySm">
+                      {alert.description}
+                    </Text>
                     <Text as="p" variant="bodySm" fontWeight="semibold">
-                      Suggestion: {alert.suggestion}
+                      Recommended Action: {alert.suggestion}
                     </Text>
                   </BlockStack>
                 </Banner>

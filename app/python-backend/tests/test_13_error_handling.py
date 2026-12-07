@@ -1,15 +1,20 @@
 
+from types import SimpleNamespace
+
 import pytest
 from fastapi.testclient import TestClient
+from app.integrations import merchant_context
 from app.integrations.auth import authenticate_application
+from app.integrations.merchant_context import StoreContext
 from app.main import app
 from app.api.v1 import agent_chat
 
 
 client = TestClient(app)
 
+
 @pytest.fixture(autouse=True)
-def authenticated_test_application():
+def authenticated_test_application(monkeypatch):
     app.dependency_overrides[authenticate_application] = lambda: {
         "application_id": "error-test-app",
         "name": "Error Test Application",
@@ -23,6 +28,22 @@ def authenticated_test_application():
             "tasks:confirm",
         ],
     }
+
+    monkeypatch.setattr(
+        merchant_context,
+        "resolve_store_context",
+        lambda **kwargs: StoreContext(
+            application_id="error-test-app",
+            shop_domain="ayusplash.myshopify.com",
+            shopify_client=SimpleNamespace(),
+            connection={
+                "shop_domain": "ayusplash.myshopify.com",
+                "status": "active",
+            },
+            store_profile={},
+            auth_type="api_key",
+        ),
+    )
 
     yield
 
@@ -134,8 +155,8 @@ def test_agent_internal_error_returns_safe_message(monkeypatch):
 
     assert response.status_code == 500
     assert response.json()["detail"] == (
-        "Agent message processing failed. "
-        "Check the backend logs for details."
+        "Unable to process your request right now. "
+        "Please try again."
     )
     assert "Internal provider failure" not in response.text
 

@@ -434,7 +434,7 @@ export async function syncBillingWithBackend({
       active_subscriptions: activeSubscriptions,
       ...(webhookEventId ? { webhook_event_id: webhookEventId } : {}),
     }),
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(20000),
   });
   if (!res.ok) {
     throw new Error(`Backend billing sync failed (HTTP ${res.status}).`);
@@ -447,7 +447,7 @@ export async function fetchBillingSummaryFromBackend({ shop }) {
   const res = await fetch(`${baseUrl}/api/v1/billing/status`, {
     method: "GET",
     headers: buildBackendAuthHeaders(shop),
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(20000),
   });
   if (!res.ok) {
     throw new Error(`Backend billing status unavailable (HTTP ${res.status}).`);
@@ -458,6 +458,9 @@ export async function fetchBillingSummaryFromBackend({ shop }) {
 export async function fetchBillingTransparencyFromBackend({
   shop,
   range = "this_period",
+  startDate = "",
+  endDate = "",
+  tzOffsetMinutes = null,
   feature = "",
   search = "",
   page = 1,
@@ -469,13 +472,16 @@ export async function fetchBillingTransparencyFromBackend({
     page: String(page || 1),
     limit: String(limit || 15),
   });
+  if (startDate) params.set("start_date", String(startDate));
+  if (endDate) params.set("end_date", String(endDate));
+  if (tzOffsetMinutes != null) params.set("tz_offset_minutes", String(tzOffsetMinutes));
   if (feature) params.set("feature", String(feature));
   if (search) params.set("search", String(search));
 
   const res = await fetch(`${baseUrl}/api/v1/billing/transparency?${params.toString()}`, {
     method: "GET",
     headers: buildBackendAuthHeaders(shop),
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(20000),
   });
   if (!res.ok) {
     throw new Error(`Backend billing transparency unavailable (HTTP ${res.status}).`);

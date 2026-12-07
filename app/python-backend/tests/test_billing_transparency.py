@@ -398,3 +398,115 @@ def test_missing_provider_usage_returns_none_not_zero(billing_env, monkeypatch):
     assert conv_summary["summary"]["total_input_tokens"] is None
     assert conv_summary["summary"]["total_output_tokens"] is None
     assert conv_summary["summary"]["total_tokens"] is None
+
+
+def test_sync_verified_subscription_failure_analysis_and_date_filters(billing_env):
+    # 1. sync_verified_subscription must return verified Pro summary (never None)
+    synced = billing_service.sync_verified_subscription(
+        shop_domain="ayusplash.myshopify.com",
+        application_id="app1",
+        active_subscriptions=[
+            {
+                "id": "gid://shopify/AppSubscription/888",
+                "name": "ProductRank AI - Pro",
+                "status": "ACTIVE",
+                "currentPeriodEnd": "2027-01-02T00:00:00+00:00",
+                "lineItems": [{"plan": {"pricingDetails": {"price": {"amount": "90.0"}}}}],
+            }
+        ],
+    )
+    assert synced is not None
+    assert synced["plan"]["id"] == "pro"
+    assert synced["credits"]["allowance"] == 30000
+    assert synced["credits"]["remaining"] == 30000
+    assert synced["last_updated"]
+
+    # 2. Record successful + failed AI usage across categories & dates
+    now = datetime.now(timezone.utc)
+    yesterday = now - timedelta(days=1)
+
+    ai_usage_service.record_ai_usage(
+        application_id="app1",
+        shop_domain="ayusplash.myshopify.com",
+        feature="Agent Chat",
+        provider="gemini",
+        model="gemini-2.5-flash",
+        prompt_tokens=200,
+        completion_tokens=100,
+        success=True,
+        credits_consumed=8,
+    )
+    ai_usage_service.record_ai_usage(
+        application_id="app1",
+        shop_domain="ayusplash.myshopify.com",
+        feature="Agent Chat",
+        provider="gemini",
+        model="gemini-2.5-pro",
+        success=False,
+        error_category="model_not_found",
+        error_message="404 NOT_FOUND models/gemini-2.5-pro",
+        credits_consumed=0,
+    )
+    ai_usage_service.record_ai_usage(
+        application_id="app1",
+        shop_domain="ayusplash.myshopify.com",
+        feature="Product Optimization",
+        provider="gemini",
+        model="gemini-2.5-flash",
+        success=False,
+        error_category="quota",
+        error_message="429 RESOURCE_EXHAUSTED",
+        credits_consumed=0,
+    )
+    # Insert an older record (yesterday) for date-range filtering check
+    old_rec = ai_usage_service.record_ai_usage(
+        application_id="app1",
+        shop_domain="ayusplash.myshopify.com",
+        feature="Product Optimization",
+        provider="groq",
+        model="llama-3.3-70b",
+        prompt_tokens=50,
+        completion_tokens=25,
+        success=True,
+        credits_consumed=12,
+    )
+    # Adjust created_at on old_rec in the in-memory collection
+    for doc in billing_env[1].docs:
+        if doc.get("_id") == old_rec.get("_id"):
+            doc["created_at"] = yesterday
+
+    # 3. Verify failure analysis, token metadata separation, and zero credit charge on failures
+    today_res = billing_service.get_billing_transparency_summary(
+        shop_domain="ayusplash.myshopify.com",
+        application_id="app1",
+        range_key="today",
+    )
+    assert today_res["token_consumption"]["total_requests"] == 4
+    assert today_res["token_consumption"]["successful_requests"] == 2
+    assert today_res["token_consumption"]["failed_requests"] == 2
+    assert today_res["token_consumption"]["successful_without_usage_count"] == 0
+    assert today_res["token_consumption"]["failed_without_usage_count"] == 2
+    assert today_res["failure_analysis"]["failed_credits_charged"] == 0
+    cats = {c["category"]: c for c in today_res["failure_analysis"]["categories"]}
+    assert cats["model_not_found"]["failed_requests"] == 1
+    assert cats["quota_exhausted"]["failed_requests"] == 1
+
+    # 4. Verify date-range resolver boundaries and shop isolation
+    s_dt, e_dt, _, _ = ai_usage_service.resolve_date_range("today", tz_offset_minutes=-330)
+    assert s_dt is not None and e_dt is not None and e_dt >= s_dt
+    y_s, y_e, _, _ = ai_usage_service.resolve_date_range("yesterday", tz_offset_minutes=-330)
+    assert y_s < y_e == s_dt
+    c_s, c_e, _, _ = ai_usage_service.resolve_date_range("custom", start_date="2026-12-01", end_date="2026-12-07")
+    assert c_s < c_e
+    week_res = billing_service.get_billing_transparency_summary(
+        shop_domain="ayusplash.myshopify.com",
+        application_id="app1",
+        range_key="7d",
+    )
+    assert week_res["token_consumption"]["total_requests"] == 4
+    other_shop = billing_service.get_billing_transparency_summary(
+        shop_domain="other-shop.myshopify.com",
+        application_id="app1",
+        range_key="7d",
+    )
+    assert other_shop["token_consumption"]["total_requests"] == 0

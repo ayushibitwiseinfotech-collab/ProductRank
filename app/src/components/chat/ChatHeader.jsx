@@ -6,6 +6,7 @@ import {
   CheckCircleIcon,
   StoreIcon,
   ChatIcon,
+  ExportIcon,
 } from "@shopify/polaris-icons";
 import { ActionButton } from "./ActionButton";
 
@@ -58,6 +59,22 @@ export function ChatHeader({
                 onClick={() => onChangeView("chat")}
               >
                 Agent Chat
+              </ActionButton>
+              <ActionButton
+                size="slim"
+                kind={activeView === "csv" ? "primary" : "secondary"}
+                icon={ExportIcon}
+                onClick={() => onChangeView("csv")}
+              >
+                CSV SEO
+              </ActionButton>
+              <ActionButton
+                size="slim"
+                kind={activeView === "quality" ? "primary" : "secondary"}
+                icon={CheckCircleIcon}
+                onClick={() => onChangeView("quality")}
+              >
+                SKU / Weight / Variants
               </ActionButton>
             </>
           )}

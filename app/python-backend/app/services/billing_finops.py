@@ -65,6 +65,9 @@ def compute_finops_intelligence(
     successful_requests: int,
     failed_requests: int,
     usage_unavailable_count: int,
+    successful_without_usage_count: int = 0,
+    failed_without_usage_count: int = 0,
+    failed_credits_charged: int = 0,
 ) -> dict[str, Any]:
     """Compute FinOps intelligence from real backend billing and usage data."""
     plan = summary.get("plan") or {}
@@ -191,31 +194,44 @@ def compute_finops_intelligence(
 
     # 4. Billing Health Monitor
     health_checks: list[dict[str, Any]] = []
-    balance_ok = remaining >= 0 and (used + remaining == allowance or allowance == 0)
+    balance_ok = remaining >= 0 and (used + remaining == allowance or allowance == 0) and failed_credits_charged == 0
     health_checks.append({
         "id": "credit_balance_integrity",
         "status": "healthy" if balance_ok else "needs_attention",
         "label": "Credit Balance Integrity",
         "detail": (
-            "Monthly allowance, consumed credits, and remaining balance reconcile."
+            f"Ledger reconciles: {allowance:,} - {used:,} = {remaining:,} credits remaining. Failed requests charged {failed_credits_charged} credits."
             if balance_ok
-            else "Credit balance reconciliation mismatch detected."
+            else f"Credit balance check: {allowance:,} - {used:,} = {remaining:,} (failed requests charged: {failed_credits_charged})."
         ),
     })
 
-    if usage_unavailable_count > 0:
+    if successful_without_usage_count > 0:
         health_checks.append({
             "id": "provider_metadata",
             "status": "needs_attention",
             "label": "Provider Token Metadata",
-            "detail": f"{usage_unavailable_count} request(s) did not return provider token metadata.",
+            "detail": (
+                f"{successful_without_usage_count} successful request(s) did not return provider token metadata"
+                + (f" ({failed_without_usage_count} failed request(s) also had no token metadata)." if failed_without_usage_count > 0 else ".")
+            ),
+        })
+    elif failed_without_usage_count > 0:
+        health_checks.append({
+            "id": "provider_metadata",
+            "status": "healthy",
+            "label": "Provider Token Metadata",
+            "detail": (
+                f"All {successful_requests} successful request(s) returned provider token metadata. "
+                f"{failed_without_usage_count} failed request(s) did not generate token metadata."
+            ),
         })
     else:
         health_checks.append({
             "id": "provider_metadata",
             "status": "healthy",
             "label": "Provider Token Metadata",
-            "detail": "All recorded requests include provider metadata.",
+            "detail": "All recorded requests include provider token metadata.",
         })
 
     if total_requests >= 5 and failed_requests > successful_requests:
