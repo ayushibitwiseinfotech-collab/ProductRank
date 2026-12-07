@@ -1104,3 +1104,338 @@ async def update_product_variant_quality(
             user_errors,
         )
     return variants
+
+
+async def ensure_product_options(
+    graphql_fn: Callable[..., Any],
+    normalize_id_fn: Callable[[str], str] | None,
+    product_id: str,
+    variants_spec: list[dict[str, Any]],
+    existing_options: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Ensure every optionName in variants_spec exists on the Shopify product via productOptionsCreate."""
+    norm_fn = normalize_id_fn or normalize_product_id
+    product_gid = norm_fn(product_id)
+
+    existing_names = {
+        str(o.get("name") or "").strip().lower()
+        for o in (existing_options or [])
+        if isinstance(o, dict)
+        and str(o.get("name") or "").strip()
+        and not (
+            str(o.get("name") or "").strip().lower() == "title"
+            and [str(v).strip().lower() for v in (o.get("values") or [])] in (["default title"], [])
+        )
+    }
+
+    needed_by_name: dict[str, list[str]] = {}
+    for spec in variants_spec or []:
+        for ov in spec.get("optionValues") or []:
+            if not isinstance(ov, dict):
+                continue
+            oname = str(ov.get("optionName") or "").strip()
+            oval = str(ov.get("name") or "").strip()
+            if not oname or not oval or oname.lower() in existing_names:
+                continue
+            vals = needed_by_name.setdefault(oname, [])
+            if oval not in vals:
+                vals.append(oval)
+
+    if not needed_by_name:
+        return {"created": False, "user_errors": [], "graphql_errors": []}
+
+    options_input = [
+        {"name": oname, "values": [{"name": v} for v in vals]}
+        for oname, vals in needed_by_name.items()
+    ]
+    mutation = """
+    mutation CreateProductOptions($productId: ID!, $options: [OptionCreateInput!]!) {
+      productOptionsCreate(productId: $productId, options: $options) {
+        product {
+          id
+          options {
+            id
+            name
+            values
+          }
+        }
+        userErrors {
+          field
+          message
+        }
+      }
+    }
+    """
+    response = await graphql_fn(
+        mutation,
+        {"productId": product_gid, "options": options_input},
+        include_response=True,
+    )
+    res_data = (response.get("data") or {}).get("productOptionsCreate") or {}
+    return {
+        "created": True,
+        "product": res_data.get("product"),
+        "user_errors": res_data.get("userErrors") or [],
+        "graphql_errors": response.get("errors") or [],
+    }
+
+
+async def create_product_variants(
+    graphql_fn: Callable[..., Any],
+    normalize_id_fn: Callable[[str], str] | None,
+    product_id: str,
+    variants_spec: list[dict[str, Any]],
+    *,
+    return_response: bool = False,
+) -> dict[str, Any] | list[dict[str, Any]]:
+    """Create explicitly merchant-confirmed product variants via productVariantsBulkCreate."""
+    norm_fn = normalize_id_fn or normalize_product_id
+    product_gid = norm_fn(product_id)
+    if not isinstance(variants_spec, list) or not variants_spec:
+        raise ValueError("At least one confirmed variant specification is required.")
+
+    variants_input: list[dict[str, Any]] = []
+    for idx, spec in enumerate(variants_spec):
+        if not isinstance(spec, dict):
+            raise ValueError(f"Variant specification #{idx + 1} must be an object.")
+        option_values = spec.get("optionValues")
+        if not isinstance(option_values, list) or not option_values:
+            raise ValueError(f"Variant #{idx + 1} requires explicit optionValues.")
+        clean_options = []
+        for ov in option_values:
+            if not isinstance(ov, dict) or not str(ov.get("optionName") or "").strip() or not str(ov.get("name") or "").strip():
+                raise ValueError(f"Variant #{idx + 1} optionValues require non-empty optionName and name.")
+            clean_options.append({
+                "optionName": str(ov["optionName"]).strip(),
+                "name": str(ov["name"]).strip(),
+            })
+
+        raw_price = spec.get("price")
+        try:
+            price_num = float(str(raw_price).strip())
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Variant #{idx + 1} requires a valid merchant-confirmed price.") from exc
+        if not math.isfinite(price_num) or price_num < 0:
+            raise ValueError(f"Variant #{idx + 1} price must be a non-negative finite number.")
+
+        sku = str(spec.get("sku") or "").strip()
+        if sku and (len(sku) > 64 or not re.fullmatch(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*", sku)):
+            raise ValueError(f"Variant #{idx + 1} SKU contains invalid characters.")
+
+        barcode = str(spec.get("barcode") or "").strip()
+
+        weight = spec.get("weight")
+        weight_payload = None
+        if weight is not None:
+            if isinstance(weight, dict):
+                unit = str(weight.get("unit") or "GRAMS").upper()
+                raw_w = weight.get("value")
+            else:
+                unit = "GRAMS"
+                raw_w = weight
+            if unit not in {"GRAMS", "KILOGRAMS", "OUNCES", "POUNDS"}:
+                raise ValueError(f"Variant #{idx + 1} has invalid weight unit.")
+            if raw_w not in (None, ""):
+                try:
+                    w_num = float(str(raw_w).strip())
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"Variant #{idx + 1} requires a valid numeric weight.") from exc
+                if not math.isfinite(w_num) or w_num <= 0:
+                    raise ValueError(f"Variant #{idx + 1} weight must be greater than zero.")
+                weight_payload = {"value": w_num, "unit": unit}
+
+        inv_qty = None
+        if spec.get("inventory_quantity") not in (None, ""):
+            try:
+                inv_qty = int(spec["inventory_quantity"])
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Variant #{idx + 1} inventory_quantity must be an integer.") from exc
+            if inv_qty < 0:
+                raise ValueError(f"Variant #{idx + 1} inventory_quantity cannot be negative.")
+
+        inv_policy = str(spec.get("inventory_policy") or "DENY").upper()
+        if inv_policy not in {"DENY", "CONTINUE"}:
+            raise ValueError(f"Variant #{idx + 1} inventory_policy must be DENY or CONTINUE.")
+
+        inventory_item: dict[str, Any] = {
+            "tracked": bool(spec.get("tracked", inv_qty is not None)),
+        }
+        if sku:
+            inventory_item["sku"] = sku
+        if spec.get("requires_shipping") is not None:
+            inventory_item["requiresShipping"] = bool(spec["requires_shipping"])
+        if spec.get("cost") not in (None, ""):
+            try:
+                cost_num = float(str(spec["cost"]).strip())
+                if math.isfinite(cost_num) and cost_num >= 0:
+                    inventory_item["cost"] = f"{cost_num:.2f}"
+            except (TypeError, ValueError):
+                pass
+        if weight_payload is not None:
+            inventory_item["measurement"] = {"weight": weight_payload}
+
+        variant_obj: dict[str, Any] = {
+            "optionValues": clean_options,
+            "price": f"{price_num:.2f}",
+            "inventoryPolicy": inv_policy,
+            "inventoryItem": inventory_item,
+        }
+        if barcode:
+            variant_obj["barcode"] = barcode
+        if spec.get("compare_at_price") not in (None, ""):
+            try:
+                cap_num = float(str(spec["compare_at_price"]).strip())
+                if math.isfinite(cap_num) and cap_num >= 0:
+                    variant_obj["compareAtPrice"] = f"{cap_num:.2f}"
+            except (TypeError, ValueError):
+                pass
+        if inv_qty is not None and spec.get("location_id"):
+            variant_obj["inventoryQuantities"] = [{
+                "availableQuantity": inv_qty,
+                "locationId": str(spec["location_id"]),
+            }]
+        variants_input.append(variant_obj)
+
+    mutation = """
+    mutation CreateProductVariants(
+      $productId: ID!
+      $variants: [ProductVariantsBulkInput!]!
+    ) {
+      productVariantsBulkCreate(productId: $productId, variants: $variants) {
+        productVariants {
+          id
+          title
+          sku
+          price
+          barcode
+          selectedOptions {
+            name
+            value
+          }
+          inventoryItem {
+            measurement {
+              weight {
+                value
+                unit
+              }
+            }
+          }
+        }
+        userErrors {
+          field
+          message
+        }
+      }
+    }
+    """
+    response = await graphql_fn(
+        mutation,
+        {"productId": product_gid, "variants": variants_input},
+        include_response=True,
+    )
+    mutation_result = (
+        (response.get("data") or {}).get("productVariantsBulkCreate") or {}
+    )
+    user_errors = mutation_result.get("userErrors") or []
+    graphql_errors = response.get("errors") or []
+    variants = mutation_result.get("productVariants") or []
+
+    if return_response:
+        return {
+            "response": response,
+            "variants": variants,
+            "user_errors": user_errors,
+            "graphql_errors": graphql_errors,
+        }
+    if graphql_errors:
+        raise RuntimeError(
+            f"Shopify productVariantsBulkCreate GraphQL errors: {graphql_errors}"
+        )
+    if user_errors:
+        raise ShopifyMutationError(
+            f"Shopify productVariantsBulkCreate userErrors: {user_errors}",
+            user_errors,
+        )
+    return variants
+
+
+async def create_product(
+    graphql_fn: Callable[..., Any],
+    product_input: dict[str, Any],
+    *,
+    return_response: bool = False,
+) -> dict[str, Any]:
+    """Create a new Shopify product using productCreate without inventing commercial fields."""
+    if not isinstance(product_input, dict) or not str(product_input.get("title") or "").strip():
+        raise ValueError("Product title is required for productCreate.")
+
+    allowed_keys = {
+        "title",
+        "handle",
+        "descriptionHtml",
+        "productType",
+        "vendor",
+        "tags",
+        "seo",
+        "status",
+    }
+    cleaned: dict[str, Any] = {}
+    for k, v in product_input.items():
+        if k in allowed_keys and v is not None:
+            cleaned[k] = v
+
+    mutation = """
+    mutation CreateProduct($product: ProductCreateInput!) {
+      productCreate(product: $product) {
+        product {
+          id
+          title
+          handle
+          descriptionHtml
+          productType
+          vendor
+          tags
+          seo {
+            title
+            description
+          }
+          variants(first: 10) {
+            nodes {
+              id
+              title
+              sku
+              price
+              barcode
+            }
+          }
+        }
+        userErrors {
+          field
+          message
+        }
+      }
+    }
+    """
+    response = await graphql_fn(
+        mutation,
+        {"product": cleaned},
+        include_response=True,
+    )
+    if not isinstance(response, dict):
+        raise RuntimeError("Shopify productCreate returned a malformed response.")
+    graphql_errors = response.get("errors") or []
+    result = ((response.get("data") or {}).get("productCreate")) or {}
+    user_errors = result.get("userErrors") or []
+    product = result.get("product")
+    if return_response:
+        return {
+            "response": response,
+            "product": product,
+            "user_errors": user_errors,
+            "graphql_errors": graphql_errors,
+        }
+    if graphql_errors:
+        raise RuntimeError(f"Shopify productCreate GraphQL errors: {graphql_errors}")
+    if user_errors:
+        raise ShopifyMutationError(f"Shopify productCreate userErrors: {user_errors}", user_errors)
+    return product or {}

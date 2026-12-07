@@ -39,6 +39,8 @@ from app.shopify.mutations import (
     update_product_media_alt as _update_product_media_alt,
     update_product_variant_prices as _update_product_variant_prices,
     update_product_variant_quality as _update_product_variant_quality,
+    create_product as _create_product,
+    create_product_variants as _create_product_variants,
 )
 from app.shopify.product_search import (
     ShopifyProductSearchError,
@@ -530,6 +532,52 @@ class ShopifyClient:
             self.normalize_product_id,
             product_id,
             variant_updates,
+            return_response=return_response,
+        )
+
+    async def create_product(
+        self,
+        product_input: dict[str, Any],
+        *,
+        return_response: bool = False,
+    ):
+        return await _create_product(
+            self.graphql,
+            product_input,
+            return_response=return_response,
+        )
+
+    async def create_product_variants(
+        self,
+        product_id: str,
+        variants_spec: list[dict],
+        *,
+        return_response: bool = False,
+    ):
+        from app.shopify.mutations import ensure_product_options as _ensure_product_options
+
+        live_prod = await self.get_product_by_id(product_id)
+        existing_options = (live_prod or {}).get("options") if isinstance(live_prod, dict) else None
+        opt_res = await _ensure_product_options(
+            self.graphql,
+            self.normalize_product_id,
+            product_id,
+            variants_spec,
+            existing_options=existing_options,
+        )
+        if opt_res.get("user_errors") or opt_res.get("graphql_errors"):
+            if return_response:
+                return {
+                    "variants": [],
+                    "user_errors": opt_res.get("user_errors") or [],
+                    "graphql_errors": opt_res.get("graphql_errors") or [],
+                }
+            raise RuntimeError(f"Failed to configure product options: {opt_res.get('user_errors') or opt_res.get('graphql_errors')}")
+        return await _create_product_variants(
+            self.graphql,
+            self.normalize_product_id,
+            product_id,
+            variants_spec,
             return_response=return_response,
         )
 

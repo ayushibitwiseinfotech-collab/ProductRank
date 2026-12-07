@@ -493,3 +493,380 @@ export async function deleteAllConversations() {
     method: "DELETE",
   });
 }
+
+/**
+ * Upload a Shopify CSV file for chunked SEO matching & Before/After proposal generation.
+ */
+export async function uploadCsvSeoContent({
+  filename,
+  csvContent,
+  contentType = "text/csv",
+  targetFields = ["title", "descriptionHtml", "seo_title", "seo_description", "tags", "productType"],
+  instructions = "",
+  chunkSize = 50,
+}) {
+  return apiClient("/agent-chat/csv-seo/upload", {
+    method: "POST",
+    timeoutMs: 120000,
+    body: {
+      filename,
+      csv_content: csvContent,
+      content_type: contentType,
+      target_fields: targetFields,
+      instructions,
+      chunk_size: chunkSize,
+    },
+  });
+}
+
+export async function listCsvSeoJobs({ limit = 20 } = {}) {
+  return apiClient("/agent-chat/csv-seo/jobs", {
+    method: "GET",
+    params: { limit },
+  });
+}
+
+export async function getCsvSeoJob(jobId) {
+  return apiClient(`/agent-chat/csv-seo/jobs/${encodeURIComponent(jobId)}`, {
+    method: "GET",
+  });
+}
+
+export async function decideCsvSeoJob(jobId, decisions) {
+  return apiClient(`/agent-chat/csv-seo/jobs/${encodeURIComponent(jobId)}/decision`, {
+    method: "POST",
+    body: { decisions },
+  });
+}
+
+export async function applyCsvSeoJob(jobId, { approved = false, approvedItems = null } = {}) {
+  return apiClient(`/agent-chat/csv-seo/jobs/${encodeURIComponent(jobId)}/apply-shopify`, {
+    method: "POST",
+    timeoutMs: 180000,
+    body: {
+      approved: Boolean(approved),
+      approved_items: approvedItems,
+    },
+  });
+}
+
+export async function aiFillCsvNewProducts(
+  jobId,
+  { rowIds = null, existingInputs = null } = {}
+) {
+  return apiClient(`/agent-chat/csv-seo/jobs/${encodeURIComponent(jobId)}/ai-fill`, {
+    method: "POST",
+    timeoutMs: 120000,
+    body: {
+      row_ids: rowIds,
+      existing_inputs: existingInputs,
+    },
+  });
+}
+
+export async function createNewProductsFromCsvJob(
+  jobId,
+  { approved = false, rowIds = null, productInputs = null } = {}
+) {
+  return apiClient(`/agent-chat/csv-seo/jobs/${encodeURIComponent(jobId)}/create-products`, {
+    method: "POST",
+    timeoutMs: 180000,
+    body: {
+      approved: Boolean(approved),
+      row_ids: rowIds,
+      product_inputs: productInputs,
+    },
+  });
+}
+
+export async function verifyCsvNewProductsReadback(jobId, { rowIds = null } = {}) {
+  return apiClient(`/agent-chat/csv-seo/jobs/${encodeURIComponent(jobId)}/verify-readback`, {
+    method: "POST",
+    timeoutMs: 120000,
+    body: { row_ids: rowIds },
+  });
+}
+
+export async function downloadCsvSeoShopifyExport(jobId) {
+  return apiClientBlob(
+    `/agent-chat/csv-seo/jobs/${encodeURIComponent(jobId)}/export/shopify-csv`,
+    { method: "GET" }
+  );
+}
+
+export async function downloadCsvSeoReportExport(jobId) {
+  return apiClientBlob(
+    `/agent-chat/csv-seo/jobs/${encodeURIComponent(jobId)}/export/report`,
+    { method: "GET" }
+  );
+}
+
+export async function generateCsvProductImages(
+  jobId,
+  { rowIds = null, instructions = "", forceRegenerate = false } = {}
+) {
+  return apiClient(`/agent-chat/csv-seo/jobs/${encodeURIComponent(jobId)}/images/generate`, {
+    method: "POST",
+    timeoutMs: 180000,
+    body: {
+      row_ids: rowIds,
+      instructions,
+      force_regenerate: Boolean(forceRegenerate),
+    },
+  });
+}
+
+export async function attachCsvProductImage(
+  jobId,
+  { rowId, imageBase64, filename = "upload.png" }
+) {
+  return apiClient(`/agent-chat/csv-seo/jobs/${encodeURIComponent(jobId)}/images/attach`, {
+    method: "POST",
+    timeoutMs: 120000,
+    body: {
+      row_id: rowId,
+      image_base64: imageBase64,
+      filename,
+    },
+  });
+}
+
+export async function decideCsvProductImages(jobId, decisions) {
+  return apiClient(`/agent-chat/csv-seo/jobs/${encodeURIComponent(jobId)}/images/decision`, {
+    method: "POST",
+    body: { decisions },
+  });
+}
+
+export async function uploadCsvApprovedImagesToShopify(
+  jobId,
+  { approved = false, rowIds = null } = {}
+) {
+  return apiClient(`/agent-chat/csv-seo/jobs/${encodeURIComponent(jobId)}/images/upload-shopify`, {
+    method: "POST",
+    timeoutMs: 180000,
+    body: {
+      approved: Boolean(approved),
+      row_ids: rowIds,
+    },
+  });
+}
+
+export async function saveCsvProductVariants(jobId, { rowId, variants }) {
+  return apiClient(`/agent-chat/csv-seo/jobs/${encodeURIComponent(jobId)}/variants`, {
+    method: "POST",
+    body: {
+      row_id: rowId,
+      variants,
+    },
+  });
+}
+
+export async function suggestCsvVariantSku(jobId, { rowId, optionValues }) {
+  return apiClient(`/agent-chat/csv-seo/jobs/${encodeURIComponent(jobId)}/variants/suggest-sku`, {
+    method: "POST",
+    body: {
+      row_id: rowId,
+      optionValues,
+    },
+  });
+}
+
+export async function autoAddCsvProductVariants(jobId, { rowId }) {
+  return apiClient(`/agent-chat/csv-seo/jobs/${encodeURIComponent(jobId)}/variants/auto-add`, {
+    method: "POST",
+    body: {
+      row_id: rowId,
+    },
+  });
+}
+
+export async function decideCsvProductVariants(jobId, { rowId, variantIds, action }) {
+  return apiClient(`/agent-chat/csv-seo/jobs/${encodeURIComponent(jobId)}/variants/decision`, {
+    method: "POST",
+    body: {
+      row_id: rowId,
+      variant_ids: variantIds,
+      action,
+    },
+  });
+}
+
+export async function createCsvApprovedVariantsOnShopify(
+  jobId,
+  { approved = false, rowIds = null } = {}
+) {
+  return apiClient(`/agent-chat/csv-seo/jobs/${encodeURIComponent(jobId)}/variants/create-shopify`, {
+    method: "POST",
+    timeoutMs: 180000,
+    body: {
+      approved: Boolean(approved),
+      row_ids: rowIds,
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Store-Wide SKU, Weight & Variant Management (Phases 2, 3, and 4)
+// ---------------------------------------------------------------------------
+
+export async function scanStoreSkus() {
+  return apiClient("/agent-chat/quality/sku/scan", {
+    method: "POST",
+    timeoutMs: 120000,
+  });
+}
+
+export async function applySkuProposals(jobId, { approved = false, approvedItems = null, applyAll = false }) {
+  return apiClient(`/agent-chat/quality/sku/jobs/${encodeURIComponent(jobId)}/apply`, {
+    method: "POST",
+    timeoutMs: 180000,
+    body: {
+      approved: Boolean(approved),
+      approved_items: approvedItems,
+      apply_all: Boolean(applyAll),
+    },
+  });
+}
+
+export async function verifySkuReadback(jobId, { variantIds = null } = {}) {
+  return apiClient(`/agent-chat/quality/sku/jobs/${encodeURIComponent(jobId)}/verify-readback`, {
+    method: "POST",
+    timeoutMs: 120000,
+    body: {
+      variant_ids: variantIds,
+    },
+  });
+}
+
+export async function rejectSkuProposals(jobId, { variantIds = [] } = {}) {
+  return apiClient(`/agent-chat/quality/sku/jobs/${encodeURIComponent(jobId)}/reject`, {
+    method: "POST",
+    body: {
+      variant_ids: variantIds,
+    },
+  });
+}
+
+export async function scanStoreWeights() {
+  return apiClient("/agent-chat/quality/weight/scan", {
+    method: "POST",
+    timeoutMs: 120000,
+  });
+}
+
+export async function proposeWeightUpdates(jobId, weightEntries) {
+  return apiClient(`/agent-chat/quality/weight/jobs/${encodeURIComponent(jobId)}/propose`, {
+    method: "POST",
+    body: { weight_entries: weightEntries },
+  });
+}
+
+export async function applyWeightProposals(jobId, { approved = false, approvedVariantIds = null }) {
+  return apiClient(`/agent-chat/quality/weight/jobs/${encodeURIComponent(jobId)}/apply`, {
+    method: "POST",
+    timeoutMs: 180000,
+    body: {
+      approved: Boolean(approved),
+      approved_variant_ids: approvedVariantIds,
+    },
+  });
+}
+
+export async function scanVariantOpportunities() {
+  return apiClient("/agent-chat/quality/variants/scan", {
+    method: "POST",
+    timeoutMs: 120000,
+  });
+}
+
+export async function decideVariantRecommendations(
+  jobId,
+  { action, recommendationIds = [], productId = null, selectAllEligible = false, editedOptionValues = null }
+) {
+  return apiClient(`/agent-chat/quality/variants/jobs/${encodeURIComponent(jobId)}/decision`, {
+    method: "POST",
+    body: {
+      action,
+      recommendation_ids: recommendationIds,
+      product_id: productId,
+      select_all_eligible: Boolean(selectAllEligible),
+      edited_option_values: editedOptionValues,
+    },
+  });
+}
+
+export async function proposeVariants(jobId, { productId, variantsSpec }) {
+  return apiClient(`/agent-chat/quality/variants/jobs/${encodeURIComponent(jobId)}/propose`, {
+    method: "POST",
+    body: {
+      product_id: productId,
+      variants_spec: variantsSpec,
+    },
+  });
+}
+
+export async function autoPrepareVariants(jobId, { productId }) {
+  return apiClient(`/agent-chat/quality/variants/jobs/${encodeURIComponent(jobId)}/auto-prepare`, {
+    method: "POST",
+    body: {
+      product_id: productId,
+    },
+  });
+}
+
+export async function applyVariantProposal(jobId, { productId = null, approvedProductIds = null, approved = false }) {
+  return apiClient(`/agent-chat/quality/variants/jobs/${encodeURIComponent(jobId)}/apply`, {
+    method: "POST",
+    timeoutMs: 180000,
+    body: {
+      product_id: productId,
+      approved_product_ids: approvedProductIds,
+      approved: Boolean(approved),
+    },
+  });
+}
+
+export async function addManualVariantProposal(jobId, { productId, optionValues, commercialFields = null }) {
+  return apiClient(`/agent-chat/quality/variants/jobs/${encodeURIComponent(jobId)}/add-manual`, {
+    method: "POST",
+    body: {
+      product_id: productId,
+      optionValues,
+      commercial_fields: commercialFields,
+    },
+  });
+}
+
+export async function removeVariantProposal(jobId, { productId, recommendationId }) {
+  return apiClient(`/agent-chat/quality/variants/jobs/${encodeURIComponent(jobId)}/remove-proposal`, {
+    method: "POST",
+    body: {
+      product_id: productId,
+      recommendation_id: recommendationId,
+    },
+  });
+}
+
+export async function autoGenerateVariantSuggestions(jobId, { productId }) {
+  return apiClient(`/agent-chat/quality/variants/jobs/${encodeURIComponent(jobId)}/auto-generate`, {
+    method: "POST",
+    body: {
+      product_id: productId,
+    },
+  });
+}
+
+export async function listQualityJobs({ jobType = null, limit = 20 } = {}) {
+  return apiClient("/agent-chat/quality/jobs", {
+    method: "GET",
+    params: { job_type: jobType, limit },
+  });
+}
+
+export async function getQualityJob(jobId, { jobType = "sku" } = {}) {
+  return apiClient(`/agent-chat/quality/jobs/${encodeURIComponent(jobId)}`, {
+    method: "GET",
+    params: { job_type: jobType },
+  });
+}

@@ -32,6 +32,12 @@ PRODUCT_FIELDS = """
     status
     tags
 
+    options {
+        id
+        name
+        values
+    }
+
     category {
         id
         fullName
@@ -419,6 +425,64 @@ async def scan_all_products(
         cursor = next_cursor
 
     products = list(products_by_id.values())
+    for product in products:
+        v_conn = product.get("variants")
+        if isinstance(v_conn, dict) and isinstance(v_conn.get("pageInfo"), dict) and v_conn["pageInfo"].get("hasNextPage"):
+            v_nodes = list(v_conn.get("nodes") or [])
+            v_cursor = v_conn["pageInfo"].get("endCursor")
+            v_seen: set[str] = set()
+            while v_cursor and v_cursor not in v_seen:
+                v_seen.add(v_cursor)
+                v_query = """
+                query ProductVariantsPage($id: ID!, $after: String) {
+                    product(id: $id) {
+                        variants(first: 50, after: $after) {
+                            pageInfo {
+                                hasNextPage
+                                endCursor
+                            }
+                            nodes {
+                                id
+                                title
+                                sku
+                                barcode
+                                price
+                                compareAtPrice
+                                availableForSale
+                                inventoryQuantity
+                                selectedOptions {
+                                    name
+                                    value
+                                }
+                                media(first: 10) {
+                                    nodes {
+                                        id
+                                    }
+                                }
+                                inventoryItem {
+                                    tracked
+                                    requiresShipping
+                                    measurement {
+                                        weight {
+                                            value
+                                            unit
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                """
+                v_data = await graphql_fn(v_query, {"id": product["id"], "after": v_cursor})
+                next_v = ((v_data or {}).get("product") or {}).get("variants") or {}
+                v_nodes.extend(next_v.get("nodes") or [])
+                next_pi = next_v.get("pageInfo") or {}
+                if not next_pi.get("hasNextPage"):
+                    break
+                v_cursor = next_pi.get("endCursor")
+            v_conn["nodes"] = v_nodes
+            v_conn["pageInfo"] = {"hasNextPage": False, "endCursor": v_cursor}
     scan_complete = True
     scan_error = None
     if (

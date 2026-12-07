@@ -2635,3 +2635,1063 @@ async def list_collection_seo_history_route(
     )
     return {"history": records, "count": len(records)}
 
+
+@router.post("/csv-seo/upload")
+async def upload_csv_seo_route(
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Upload and validate a Shopify CSV, match products in chunks, and generate Before/After SEO proposals."""
+    import base64
+    from app.services.csv_seo_service import create_csv_seo_job
+
+    filename = str(payload.get("filename") or "upload.csv")
+    content_type = payload.get("content_type")
+    if payload.get("csv_base64"):
+        try:
+            raw_bytes = base64.b64decode(str(payload["csv_base64"]), validate=True)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid base64 CSV payload: {exc}")
+    else:
+        csv_text = payload.get("csv_content")
+        if csv_text is None:
+            raise HTTPException(status_code=400, detail="csv_content or csv_base64 is required.")
+        raw_bytes = str(csv_text).encode("utf-8")
+
+    raw_fields = payload.get("target_fields")
+    if isinstance(raw_fields, str):
+        parsed_fields = [f.strip() for f in raw_fields.split(",") if f.strip()] or None
+    elif isinstance(raw_fields, list):
+        parsed_fields = [str(f).strip() for f in raw_fields if str(f).strip()] or None
+    else:
+        parsed_fields = None
+
+    instructions = str(payload.get("instructions") or "")
+    chunk_size = int(payload.get("chunk_size") or 50)
+    try:
+        job = await create_csv_seo_job(
+            raw_bytes=raw_bytes,
+            filename=filename,
+            content_type=content_type,
+            shopify_client=context.shopify_client,
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+            target_fields=parsed_fields,
+            instructions=instructions,
+            chunk_size=chunk_size,
+        )
+        return {"success": True, "job": job}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.exception("Failed to process CSV SEO upload")
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.get("/csv-seo/jobs")
+async def list_csv_seo_jobs_route(
+    limit: int = 20,
+    context: StoreContext = Depends(
+        require_store_context("proposals:read", allow_legacy_fallback=True)
+    ),
+):
+    """List store-scoped CSV SEO jobs from audit_history."""
+    from app.services.csv_seo_service import list_csv_seo_jobs
+
+    jobs = await run_blocking(
+        "list_csv_seo_jobs",
+        list_csv_seo_jobs,
+        shop_domain=context.shop_domain,
+        application_id=context.application_id,
+        limit=limit,
+        pool="read",
+        timeout=20.0,
+    )
+    return {"jobs": jobs, "count": len(jobs)}
+
+
+@router.get("/quality/jobs/{job_id}")
+async def get_quality_job_route(
+    job_id: str,
+    job_type: str = "sku",
+    context: StoreContext = Depends(
+        require_store_context("proposals:read", allow_legacy_fallback=True)
+    ),
+):
+    """Fetch full details for a single store-scoped SKU, Weight, or Variant job."""
+    from app.services.catalog_quality_service import get_quality_job
+
+    try:
+        job = await run_blocking(
+            "get_quality_job",
+            get_quality_job,
+            job_id=job_id,
+            job_type=job_type,
+            shop_domain=context.shop_domain,
+            application_id=context.application_id,
+            pool="read",
+            timeout=20.0,
+        )
+        return {"success": True, "job": job}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+
+
+@router.get("/csv-seo/jobs/{job_id}")
+async def get_csv_seo_job_route(
+    job_id: str,
+    context: StoreContext = Depends(
+        require_store_context("proposals:read", allow_legacy_fallback=True)
+    ),
+):
+    """Fetch a single store-scoped CSV SEO job and its Before/After proposals."""
+    from app.services.csv_seo_service import get_csv_seo_job
+
+    try:
+        job = await run_blocking(
+            "get_csv_seo_job",
+            get_csv_seo_job,
+            job_id=job_id,
+            shop_domain=context.shop_domain,
+            application_id=context.application_id,
+            pool="read",
+            timeout=20.0,
+        )
+        return {"job": job}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+
+
+@router.post("/csv-seo/jobs/{job_id}/decision")
+async def decide_csv_seo_job_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Approve or reject individual CSV SEO rows or fields independently of Shopify."""
+    from app.services.csv_seo_service import decide_csv_seo_proposals
+
+    try:
+        res = await run_blocking(
+            "decide_csv_seo_proposals",
+            decide_csv_seo_proposals,
+            job_id=job_id,
+            decisions=payload.get("decisions") or [],
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+            pool="bg",
+            timeout=20.0,
+        )
+        return {"success": True, **res}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+
+
+@router.post("/csv-seo/jobs/{job_id}/apply-shopify")
+@router.post("/csv-seo/jobs/{job_id}/apply")
+async def apply_csv_seo_job_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Apply only merchant-approved CSV SEO changes to matched Shopify products and verify via read-back."""
+    from app.services.csv_seo_service import apply_csv_seo_proposals
+
+    try:
+        result = await apply_csv_seo_proposals(
+            job_id=job_id,
+            approved=bool(payload.get("approved", False)),
+            approved_items=payload.get("approved_items"),
+            shopify_client=context.shopify_client,
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+        )
+        return {"success": True, **result}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+    except Exception as exc:
+        logger.exception("Failed to apply CSV SEO proposals")
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/csv-seo/jobs/{job_id}/ai-fill")
+async def ai_fill_csv_new_products_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Populate available fields for unmatched CSV products without inventing price, barcode, inventory, or weight."""
+    from app.services.csv_seo_service import ai_fill_csv_new_products
+
+    try:
+        result = await ai_fill_csv_new_products(
+            job_id=job_id,
+            row_ids=payload.get("row_ids"),
+            existing_inputs=payload.get("existing_inputs"),
+            shopify_client=context.shopify_client,
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+        )
+        return {"success": True, **result}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+    except Exception as exc:
+        logger.exception("Failed to AI fill unmatched CSV products")
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/csv-seo/jobs/{job_id}/create-products")
+async def create_new_products_from_csv_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Create explicitly approved unmatched CSV rows as new Shopify products and verify via read-back."""
+    from app.services.csv_seo_service import create_new_products_from_csv_job
+
+    try:
+        result = await create_new_products_from_csv_job(
+            job_id=job_id,
+            approved=bool(payload.get("approved", False)),
+            row_ids=payload.get("row_ids"),
+            product_inputs=payload.get("product_inputs"),
+            shopify_client=context.shopify_client,
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+        )
+        return {"success": True, **result}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+    except Exception as exc:
+        logger.exception("Failed to create new products from CSV SEO job")
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/csv-seo/jobs/{job_id}/verify-readback")
+async def verify_csv_new_products_readback_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Retry Shopify read-back verification for verification_pending CSV rows without repeating mutations."""
+    from app.services.csv_seo_service import verify_csv_new_products_readback
+
+    try:
+        result = await verify_csv_new_products_readback(
+            job_id=job_id,
+            row_ids=payload.get("row_ids"),
+            shopify_client=context.shopify_client,
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+        )
+        return {"success": True, **result}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+    except Exception as exc:
+        logger.exception("Failed to verify CSV product read-back")
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/csv-seo/jobs/{job_id}/images/generate")
+async def generate_csv_product_images_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("images:write", allow_legacy_fallback=True)
+    ),
+):
+    """Generate GridFS product images for CSV rows without mutating Shopify."""
+    from app.services.csv_seo_service import generate_csv_product_images
+
+    try:
+        result = await generate_csv_product_images(
+            job_id=job_id,
+            row_ids=payload.get("row_ids"),
+            instructions=str(payload.get("instructions") or ""),
+            force_regenerate=bool(payload.get("force_regenerate", False)),
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+        )
+        return {"success": True, **result}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+    except Exception as exc:
+        logger.exception("Failed to generate CSV product images")
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/csv-seo/jobs/{job_id}/images/attach")
+async def attach_csv_product_image_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("images:write", allow_legacy_fallback=True)
+    ),
+):
+    """Attach a merchant-uploaded image to a CSV product row in GridFS."""
+    from app.services.csv_seo_service import attach_csv_product_image
+
+    try:
+        result = await run_blocking(
+            "attach_csv_product_image",
+            attach_csv_product_image,
+            job_id=job_id,
+            row_id=str(payload.get("row_id") or ""),
+            image_base64=str(payload.get("image_base64") or ""),
+            filename=str(payload.get("filename") or "upload.png"),
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+            pool="write",
+            timeout=20.0,
+        )
+        return {"success": True, **result}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+    except Exception as exc:
+        logger.exception("Failed to attach CSV product image")
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/csv-seo/jobs/{job_id}/images/decision")
+async def decide_csv_product_images_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Approve or reject generated/attached images for CSV product rows."""
+    from app.services.csv_seo_service import decide_csv_product_images
+
+    try:
+        result = await run_blocking(
+            "decide_csv_product_images",
+            decide_csv_product_images,
+            job_id=job_id,
+            decisions=list(payload.get("decisions") or []),
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+            pool="write",
+            timeout=20.0,
+        )
+        return {"success": True, **result}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+
+
+@router.post("/csv-seo/jobs/{job_id}/images/upload-shopify")
+async def upload_csv_approved_images_to_shopify_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("images:write", allow_legacy_fallback=True)
+    ),
+):
+    """Upload explicitly approved CSV product images to Shopify with read-back verification."""
+    from app.services.csv_seo_service import upload_csv_approved_images_to_shopify
+
+    try:
+        result = await upload_csv_approved_images_to_shopify(
+            job_id=job_id,
+            approved=bool(payload.get("approved", False)),
+            row_ids=payload.get("row_ids"),
+            shopify_client=context.shopify_client,
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+        )
+        return {"success": True, **result}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+    except Exception as exc:
+        logger.exception("Failed to upload CSV product images to Shopify")
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/csv-seo/jobs/{job_id}/variants")
+async def save_csv_product_variants_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Save, edit, or remove proposed variants for a CSV product row."""
+    from app.services.csv_seo_service import save_csv_product_variants
+
+    try:
+        result = await run_blocking(
+            "save_csv_product_variants",
+            save_csv_product_variants,
+            job_id=job_id,
+            row_id=str(payload.get("row_id") or ""),
+            variants=list(payload.get("variants") or []),
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+            pool="write",
+            timeout=20.0,
+        )
+        return {"success": True, **result}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+
+
+@router.post("/csv-seo/jobs/{job_id}/variants/suggest-sku")
+async def suggest_csv_variant_sku_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:read", allow_legacy_fallback=True)
+    ),
+):
+    """Generate a collision-checked SKU suggestion for a proposed CSV variant."""
+    from app.services.csv_seo_service import suggest_csv_variant_sku
+
+    try:
+        result = await suggest_csv_variant_sku(
+            job_id=job_id,
+            row_id=str(payload.get("row_id") or ""),
+            option_values=list(payload.get("optionValues") or []),
+            shopify_client=context.shopify_client,
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+        )
+        return {"success": True, **result}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+
+
+@router.post("/csv-seo/jobs/{job_id}/variants/auto-add")
+async def auto_add_csv_product_variants_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Analyze verified CSV product info and prepare variant proposals without mutating Shopify."""
+    from app.services.csv_seo_service import auto_add_csv_product_variants
+
+    try:
+        result = await auto_add_csv_product_variants(
+            job_id=job_id,
+            row_id=str(payload.get("row_id") or ""),
+            shopify_client=context.shopify_client,
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+        )
+        return {"success": True, **result}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+
+
+@router.post("/csv-seo/jobs/{job_id}/variants/decision")
+async def decide_csv_product_variants_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Approve or reject proposed variants on a CSV product row."""
+    from app.services.csv_seo_service import decide_csv_product_variants
+
+    try:
+        result = await run_blocking(
+            "decide_csv_product_variants",
+            decide_csv_product_variants,
+            job_id=job_id,
+            row_id=str(payload.get("row_id") or ""),
+            variant_ids=list(payload.get("variant_ids") or []),
+            action=str(payload.get("action") or ""),
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+            pool="write",
+            timeout=20.0,
+        )
+        return {"success": True, **result}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+
+
+@router.post("/csv-seo/jobs/{job_id}/variants/create-shopify")
+async def create_csv_approved_variants_on_shopify_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Create explicitly approved variants on Shopify with read-back verification."""
+    from app.services.csv_seo_service import create_csv_approved_variants_on_shopify
+
+    try:
+        result = await create_csv_approved_variants_on_shopify(
+            job_id=job_id,
+            approved=bool(payload.get("approved", False)),
+            row_ids=payload.get("row_ids"),
+            shopify_client=context.shopify_client,
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+        )
+        return {"success": True, **result}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+    except Exception as exc:
+        logger.exception("Failed to create CSV variants on Shopify")
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.get("/csv-seo/jobs/{job_id}/export/shopify-csv")
+async def export_csv_seo_shopify_route(
+    job_id: str,
+    context: StoreContext = Depends(
+        require_store_context("proposals:read", allow_legacy_fallback=True)
+    ),
+):
+    """Download formula-injection-safe updated Shopify-compatible CSV."""
+    from app.services.csv_seo_service import export_updated_shopify_csv
+
+    try:
+        csv_text = await run_blocking(
+            "export_updated_shopify_csv",
+            export_updated_shopify_csv,
+            job_id=job_id,
+            shop_domain=context.shop_domain,
+            application_id=context.application_id,
+            pool="read",
+            timeout=20.0,
+        )
+        return Response(
+            content=csv_text,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="shopify_seo_updated_{job_id}.csv"'},
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+
+
+@router.get("/csv-seo/jobs/{job_id}/export/report")
+async def export_csv_seo_report_route(
+    job_id: str,
+    context: StoreContext = Depends(
+        require_store_context("proposals:read", allow_legacy_fallback=True)
+    ),
+):
+    """Download formula-injection-safe CSV optimization report."""
+    from app.services.csv_seo_service import export_csv_optimization_report
+
+    try:
+        csv_text = await run_blocking(
+            "export_csv_optimization_report",
+            export_csv_optimization_report,
+            job_id=job_id,
+            shop_domain=context.shop_domain,
+            application_id=context.application_id,
+            pool="read",
+            timeout=20.0,
+        )
+        return Response(
+            content=csv_text,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="csv_seo_report_{job_id}.csv"'},
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+
+
+@router.post("/quality/sku/scan")
+async def scan_store_skus_route(
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Scan all Shopify products/variants for missing, duplicate, or invalid SKUs."""
+    from app.services.catalog_quality_service import scan_store_skus
+
+    try:
+        job = await scan_store_skus(
+            shopify_client=context.shopify_client,
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+        )
+        return {"success": True, "job": job}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.exception("Failed to scan store SKUs")
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/quality/sku/jobs/{job_id}/apply")
+async def apply_sku_proposals_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Apply approved SKU updates after collision checks and verify via Shopify read-back."""
+    from app.services.catalog_quality_service import apply_sku_proposals
+
+    try:
+        res = await apply_sku_proposals(
+            job_id=job_id,
+            approved=bool(payload.get("approved", False)),
+            approved_items=payload.get("approved_items"),
+            apply_all=bool(payload.get("apply_all", False)),
+            shopify_client=context.shopify_client,
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+        )
+        return {"success": True, **res}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+    except Exception as exc:
+        logger.exception("Failed to apply SKU proposals")
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/quality/sku/jobs/{job_id}/verify-readback")
+async def verify_sku_readback_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Safely retry Shopify read-back verification for verification_pending SKUs without repeating mutations."""
+    from app.services.catalog_quality_service import verify_sku_proposals_readback
+
+    try:
+        res = await verify_sku_proposals_readback(
+            job_id=job_id,
+            variant_ids=payload.get("variant_ids"),
+            shopify_client=context.shopify_client,
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+        )
+        return {"success": True, **res}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+    except Exception as exc:
+        logger.exception("Failed to verify SKU read-back")
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/quality/sku/jobs/{job_id}/reject")
+async def reject_sku_proposals_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Reject selected SKU suggestions without mutating Shopify."""
+    from app.services.catalog_quality_service import reject_sku_proposals
+
+    try:
+        res = await run_blocking(
+            "reject_sku_proposals",
+            reject_sku_proposals,
+            job_id=job_id,
+            variant_ids=payload.get("variant_ids") or [],
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+            pool="bg",
+            timeout=20.0,
+        )
+        return {"success": True, **res}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+
+
+@router.post("/quality/weight/scan")
+async def scan_store_weights_route(
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Scan all Shopify variants for missing, zero, negative, or invalid weights."""
+    from app.services.catalog_quality_service import scan_store_weights
+
+    try:
+        job = await scan_store_weights(
+            shopify_client=context.shopify_client,
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+        )
+        return {"success": True, "job": job}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.exception("Failed to scan store weights")
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/quality/weight/jobs/{job_id}/propose")
+async def submit_weight_proposals_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Validate merchant-supplied packaged weights and create pending Before/After proposals."""
+    from app.services.catalog_quality_service import submit_weight_proposals
+
+    try:
+        res = await run_blocking(
+            "submit_weight_proposals",
+            submit_weight_proposals,
+            job_id=job_id,
+            weight_entries=payload.get("weight_entries") or [],
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+            pool="bg",
+            timeout=20.0,
+        )
+        return {"success": True, **res}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+
+
+@router.post("/quality/weight/jobs/{job_id}/apply")
+async def apply_weight_proposals_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Apply approved merchant-measured weights and verify via Shopify read-back."""
+    from app.services.catalog_quality_service import apply_weight_proposals
+
+    try:
+        res = await apply_weight_proposals(
+            job_id=job_id,
+            approved=bool(payload.get("approved", False)),
+            approved_variant_ids=payload.get("approved_variant_ids"),
+            shopify_client=context.shopify_client,
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+        )
+        return {"success": True, **res}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+    except Exception as exc:
+        logger.exception("Failed to apply weight proposals")
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/quality/variants/scan")
+async def scan_variant_opportunities_route(
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Identify products that may need additional variants without inventing commercial/inventory data."""
+    from app.services.catalog_quality_service import scan_variant_opportunities
+
+    try:
+        job = await scan_variant_opportunities(
+            shopify_client=context.shopify_client,
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+        )
+        return {"success": True, "job": job}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.exception("Failed to scan variant opportunities")
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/quality/variants/jobs/{job_id}/decision")
+async def decide_variant_recommendations_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Approve, reject, or edit AI-generated variant recommendations."""
+    from app.services.catalog_quality_service import decide_variant_recommendations
+
+    try:
+        res = await run_blocking(
+            "decide_variant_recommendations",
+            decide_variant_recommendations,
+            job_id=job_id,
+            action=str(payload.get("action") or ""),
+            recommendation_ids=payload.get("recommendation_ids"),
+            product_id=payload.get("product_id"),
+            select_all_eligible=bool(payload.get("select_all_eligible", False)),
+            edited_option_values=payload.get("edited_option_values"),
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+            pool="bg",
+            timeout=20.0,
+        )
+        return {"success": True, **res}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+
+
+@router.post("/quality/variants/jobs/{job_id}/add-manual")
+async def add_manual_variant_proposal_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Add a manual variant proposal to a product in a variant scan job without mutating Shopify."""
+    from app.services.catalog_quality_service import add_manual_variant_proposal
+
+    try:
+        res = await run_blocking(
+            "add_manual_variant_proposal",
+            add_manual_variant_proposal,
+            job_id=job_id,
+            product_id=str(payload.get("product_id") or ""),
+            option_values=list(payload.get("optionValues") or []),
+            commercial_fields=payload.get("commercial_fields"),
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+            pool="bg",
+            timeout=20.0,
+        )
+        return {"success": True, **res}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+
+
+@router.post("/quality/variants/jobs/{job_id}/remove-proposal")
+async def remove_variant_proposal_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Remove an unapproved variant proposal from a product in a variant scan job."""
+    from app.services.catalog_quality_service import remove_variant_proposal
+
+    try:
+        res = await run_blocking(
+            "remove_variant_proposal",
+            remove_variant_proposal,
+            job_id=job_id,
+            product_id=str(payload.get("product_id") or ""),
+            recommendation_id=str(payload.get("recommendation_id") or ""),
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+            pool="bg",
+            timeout=20.0,
+        )
+        return {"success": True, **res}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+
+
+@router.post("/quality/variants/jobs/{job_id}/auto-generate")
+async def auto_generate_variant_suggestions_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Auto-generate evidence-backed variant suggestions from verified Shopify product metadata."""
+    from app.services.catalog_quality_service import auto_generate_variant_suggestions_for_product
+
+    try:
+        res = await auto_generate_variant_suggestions_for_product(
+            job_id=job_id,
+            product_id=str(payload.get("product_id") or ""),
+            shopify_client=context.shopify_client,
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+        )
+        return {"success": True, **res}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+
+
+@router.post("/quality/variants/jobs/{job_id}/propose")
+async def prepare_variant_proposal_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Validate merchant-confirmed variant specifications and save pending proposal."""
+    from app.services.catalog_quality_service import prepare_variant_proposal
+
+    try:
+        res = await run_blocking(
+            "prepare_variant_proposal",
+            prepare_variant_proposal,
+            job_id=job_id,
+            product_id=str(payload.get("product_id") or ""),
+            variants_spec=payload.get("variants_spec") or [],
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+            pool="bg",
+            timeout=20.0,
+        )
+        return {"success": True, **res}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+
+
+@router.post("/quality/variants/jobs/{job_id}/auto-prepare")
+async def auto_prepare_variant_proposal_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Prepare auto-create variant specs with collision-checked SKUs without inventing price/barcode/weight/inventory."""
+    from app.services.catalog_quality_service import auto_prepare_variant_proposal
+
+    try:
+        res = await auto_prepare_variant_proposal(
+            job_id=job_id,
+            product_id=str(payload.get("product_id") or ""),
+            shopify_client=context.shopify_client,
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+        )
+        return {"success": True, **res}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+    except Exception as exc:
+        logger.exception("Failed to auto-prepare variant proposal")
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/quality/variants/jobs/{job_id}/apply")
+async def apply_variant_proposal_route(
+    job_id: str,
+    payload: dict[str, Any],
+    context: StoreContext = Depends(
+        require_store_context("proposals:write", allow_legacy_fallback=True)
+    ),
+):
+    """Create approved variants on Shopify and verify via live read-back."""
+    from app.services.catalog_quality_service import apply_variant_proposal
+
+    try:
+        res = await apply_variant_proposal(
+            job_id=job_id,
+            product_id=payload.get("product_id"),
+            approved_product_ids=payload.get("approved_product_ids"),
+            approved=bool(payload.get("approved", False)),
+            shopify_client=context.shopify_client,
+            application_id=context.application_id,
+            shop_domain=context.shop_domain,
+        )
+        return {"success": True, **res}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+    except Exception as exc:
+        logger.exception("Failed to create Shopify variants")
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.get("/quality/jobs")
+async def list_quality_jobs_route(
+    job_type: str | None = None,
+    limit: int = 20,
+    context: StoreContext = Depends(
+        require_store_context("proposals:read", allow_legacy_fallback=True)
+    ),
+):
+    """List store-scoped SKU, Weight, and Variant jobs from audit_history."""
+    from app.services.catalog_quality_service import list_quality_jobs
+
+    jobs = await run_blocking(
+        "list_quality_jobs",
+        list_quality_jobs,
+        job_type=job_type,
+        shop_domain=context.shop_domain,
+        application_id=context.application_id,
+        limit=limit,
+        pool="read",
+        timeout=20.0,
+    )
+    return {"jobs": jobs, "count": len(jobs)}
+
+
+@router.get("/quality/jobs/{job_id}")
+async def get_quality_job_route(
+    job_id: str,
+    job_type: str = "sku",
+    context: StoreContext = Depends(
+        require_store_context("proposals:read", allow_legacy_fallback=True)
+    ),
+):
+    """Fetch full details for a single store-scoped SKU, Weight, or Variant job."""
+    from app.services.catalog_quality_service import get_quality_job
+
+    try:
+        job = await run_blocking(
+            "get_quality_job",
+            get_quality_job,
+            job_id=job_id,
+            job_type=job_type,
+            shop_domain=context.shop_domain,
+            application_id=context.application_id,
+            pool="read",
+            timeout=20.0,
+        )
+        return {"success": True, "job": job}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+
